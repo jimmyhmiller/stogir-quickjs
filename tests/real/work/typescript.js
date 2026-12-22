@@ -1,0 +1,1 @@
+import * as M from 'typescript'; const ts = M.transpileModule ? M : M.default; export default () => { const r = ts.transpileModule(tsrc, { compilerOptions: { target: ts.ScriptTarget.ES2017, module: ts.ModuleKind.CommonJS } }); return hash(r.outputText); }

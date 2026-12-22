@@ -1,0 +1,1 @@
+import * as I from 'immutable'; export default () => { let m = I.Map(), l = I.List(); for (let i = 0; i < 2000; i++) { m = m.set('k' + i % 700, i); l = l.push(i); } return m.filter(v => v % 2).reduce((a, b) => a + b, 0) + ',' + l.map(x => x * 2).slice(100, 900).reduce((a, b) => a + b) + ',' + m.hashCode(); }

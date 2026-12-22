@@ -1,0 +1,1 @@
+import * as p from 'prettier/standalone'; import * as babel from 'prettier/plugins/babel'; import * as es from 'prettier/plugins/estree'; export default async () => hash(await p.format(jsx, { parser: 'babel', plugins: [babel, es.default || es] }));

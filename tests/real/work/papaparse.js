@@ -1,0 +1,1 @@
+import P from 'papaparse'; const c = 'a,b,c\n' + Array.from({ length: 1500 }, (_, i) => i + ',"x, ""' + i + '""",' + i / 4).join('\n'); export default () => { const r = P.parse(c, { header: true, dynamicTyping: true }); return hash(JSON.stringify(r.data) + P.unparse(r.data)); }

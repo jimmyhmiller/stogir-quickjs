@@ -1,0 +1,1 @@
+import s from 'semver'; export default () => { const v = []; for (let i = 0; i < 300; i++) v.push((i * 7 % 5) + '.' + (i * 13 % 11) + '.' + i + (i % 9 ? '' : '-beta.' + i)); return hash(s.sort(v).join() + v.filter(x => s.satisfies(x, '^2.3.0 || >=4')).join()); }

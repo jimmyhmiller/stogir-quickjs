@@ -1,0 +1,1 @@
+import { range, map, filter, scan, mergeMap, of, reduce } from 'rxjs'; export default () => { let r; range(0, 3000).pipe(filter(x => x % 3 == 0), map(x => x * 2), mergeMap(x => of(x, x + 1)), scan((a, b) => (a + b) % 100003, 0), reduce((a, b) => a ^ b, 0)).subscribe(x => r = x); return r; }

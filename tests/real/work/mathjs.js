@@ -1,0 +1,1 @@
+import { create, all } from 'mathjs'; const m = create(all); export default () => { let s = ''; for (let i = 1; i < 40; i++) s += m.evaluate('sqrt(' + i + ')*2 + det([[1,2],[3,' + i + ']]) + sin(x)^2', { x: i }); return hash(s + m.simplify('2*x+3*x+x^2*x').toString() + m.derivative('x^3+2x', 'x').toString()); }

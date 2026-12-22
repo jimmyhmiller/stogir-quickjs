@@ -1,0 +1,1 @@
+import * as acorn from 'acorn'; let n = 0; export default () => { const t = acorn.parse(src, { ecmaVersion: 2022, sourceType: 'script' }); n = 0; JSON.stringify(t, (k, v) => { if (v && v.type) n++; return typeof v === 'bigint' ? String(v) : v; }); return n; }

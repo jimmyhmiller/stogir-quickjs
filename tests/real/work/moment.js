@@ -1,0 +1,1 @@
+import m from 'moment'; export default () => { let t = m.utc(1.7e12), s = ''; for (let i = 0; i < 500; i++) { t = t.clone().add(i % 40, 'hours'); s += t.format('YYYY-MM-DD dddd HH:mm:ss') + m.duration(i, 'minutes').humanize(); } return hash(s); }

@@ -1,0 +1,1 @@
+import * as y from 'js-yaml'; const d = { items: Array.from({ length: 200 }, (_, i) => ({ id: i, name: 'thing ' + i, tags: ['a', 'b: c', '#x'], nested: { v: i / 7, t: i % 2 == 0, s: 'multi\nline ' + i } })) }; export default () => { const t = y.dump(d); return hash(t + JSON.stringify(y.load(t))); }

@@ -7,17 +7,20 @@
 (import "coil.cc" :as cc)
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as cop)
+(import "native.cir-maps" :as cir-maps)
 (import "native-backend.jit.tier" :as tier)
+(import "native-backend.jit.code" :as code)
 (import "js.quickjs" :use *)
 (import "js.functions" :use *)
 (import "js.opcodes" :as op)
 
 ;;; The functions of this compiler that its code calls.
-(defstruct Own [(used u32) (get-field u32) (put-field u32) (define-field u32) (closure u32) (get-var u32) (call u32) (call-method u32) (construct u32) (go-on u32) (invoke u32) (invoke-new u32)])
+(defstruct Own [(used u32) (get-field u32) (put-field u32) (define-field u32) (closure u32) (get-var u32) (call u32) (call-method u32) (construct u32) (go-on u32) (invoke u32) (invoke-new u32) (leave u32)])
 
 (defstruct Build
   [(f (ptr cir/Func)) (fn (ptr Fn)) (version (ptr tier/Version)) (symbols (ptr u32)) (own Own) (tiers i64)
    (st u32) (ctx u32) (stack u32) (vars u32) (args u32) (refs u32) (sf u32)
+   (maker (ptr code/Maker)) (level i64) (maps (ptr cir-maps/Maps))
    (blocks (ArrayList u32))
    ; Better code has a function's values elsewhere till it leaves: that does it then, instead.
    (leaving (fnptr (cc/NativeCc::C) [(ptr Build) i64 i64 i64] void)) (better u64)
@@ -35,6 +38,7 @@
 (defn op2 [(b (ptr Build)) (o i64) (x u32) (y u32)] (-> u32) (cir/op2! (.f b) o cop/T-I64 x y 0 0))
 (defn compare [(b (ptr Build)) (how i64) (x u32) (y u32)] (-> u32) (cir/op2! (.f b) cop/OP-ICMP cop/T-I64 x y how 0))
 (defn const! [(b (ptr Build)) (n i64)] (-> u32) (cir/iconst! (.f b) n))
+(defn word! [(b (ptr Build)) (w u64)] (-> u32) (const! b (p/cast i64 w)))
 (defn address! [T] [(b (ptr Build)) (o (ptr T))] (-> u32) (const! b (p/cast i64 o)))
 (defn as-bits [(b (ptr Build)) (v u32)] (-> u32) (cir/op1! (.f b) cop/OP-BITCAST cop/T-I64 v 0 0))
 (defn as-double [(b (ptr Build)) (v u32)] (-> u32) (cir/op1! (.f b) cop/OP-BITCAST cop/T-F64 v 0 0))
@@ -91,12 +95,15 @@
 ;;; ---- calls ------------------------------------------------------------------------------------------
 (defn call! [(b (ptr Build)) (symbol u32) (args (slice u32))] (-> u32) (call-of-either! b symbol (cir/none) args))
 (defn call-at! [(b (ptr Build)) (at u32) (args (slice u32))] (-> u32) (call-of-either! b (cir/none) at args))
-(defn call-of-either! [(b (ptr Build)) (symbol u32) (at u32) (args (slice u32))] (-> u32)
+(defn call-of-either! [(b (ptr Build)) (symbol u32) (at u32) (args (slice u32))] (-> u32) (call-showing! b symbol at args []))
+;;; `shown` is only told of: where it is while the call runs.
+(defn call-showing! [(b (ptr Build)) (symbol u32) (at u32) (args (slice u32)) (shown (slice u32))] (-> u32)
   (let [heap (malloc-allocator)
         (mut all) (ArrayList::new [u32] heap)
         (mut flags) (ArrayList::new [u32] heap)
         (mut types) (ArrayList::new [u8] heap)]
     (for [a args] (do (push! (mut all) a) (push! (mut flags) (: 0 u32))))
+    (for [a shown] (do (push! (mut all) a) (push! (mut flags) (cast u32 cir/AF-SHOWN))))
     (push! (mut types) (cast u8 cop/T-I64))
     (let [c (cir/call! (.f b) symbol at (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
                        (p/cast (ptr (ArrayList u8)) (mut types)) false)]

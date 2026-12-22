@@ -1,0 +1,1 @@
+import { Chess } from 'chess.js'; const perft = (c, d) => { if (!d) return 1; let n = 0; for (const m of c.moves({ verbose: false })) { c.move(m); n += perft(c, d - 1); c.undo(); } return n; }; export default () => perft(new Chess(), 2);

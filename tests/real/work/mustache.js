@@ -1,0 +1,1 @@
+import M from 'mustache'; export default () => { M.clearCache(); let r = ''; for (let i = 0; i < 60; i++) r = M.render('{{#a}}<b>{{n}}</b>{{^z}}no{{/z}}{{/a}} {{{raw}}}', { raw: '<' + i, a: Array.from({ length: 50 }, (_, n) => ({ n, z: n % 2 })) }); return hash(r); }

@@ -105,7 +105,12 @@
 (const IT-KIND 87)
 (const IT-AT 88)
 (const PLAIN-ARRAYS-BIT 89)
-(const LAYOUTS 90)
+(const SF-VAR-REFS 90)
+(const B-VAR-REFS 91)
+;;; What `typeof` may say, by their atoms from here on.
+(const TYPES 92)
+(const TYPE-UNDEFINED 0) (const TYPE-OBJECT 1) (const TYPE-FUNCTION 2) (const TYPE-NUMBER 3) (const TYPE-STRING 4) (const TYPE-BOOLEAN 5)
+(const LAYOUTS 98)
 (defn known :inline (Always) [(k i64)] (-> i64) (load (index (.layout (get tables)) k)))
 
 ;;; In the order of js_jit_functions.
@@ -165,9 +170,15 @@
 (const F-ITERATOR-CLOSE 53)
 (const F-ITERATOR-DONE 54)
 (const F-ARRAY-NEXT 55)
-(const FUNCTIONS 56)
+(const F-OTHER 56)
+(const F-CLOSE-REFS 57)
+(const F-ATOM-STRING 58)
+(const F-OBJECT-TYPE 59)
+(const F-TYPEOF-IS 60)
+(const F-SAME 61)
+(const FUNCTIONS 62)
 (defn function-name [(k i64)] (-> String)
-  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend" "qjs-append" "qjs-share" "qjs-closure-shape" "qjs-new" "qjs-new-shape" "qjs-builtin" "qjs-quick" "qjs-flat" "qjs-char" "qjs-iterator-close" "qjs-iterator-done" "qjs-array-next"] (slice String))] (get names k)))
+  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend" "qjs-append" "qjs-share" "qjs-closure-shape" "qjs-new" "qjs-new-shape" "qjs-builtin" "qjs-quick" "qjs-flat" "qjs-char" "qjs-iterator-close" "qjs-iterator-done" "qjs-array-next" "qjs-other" "qjs-close-refs" "qjs-atom-string" "qjs-object-type" "qjs-typeof-is" "qjs-same"] (slice String))] (get names k)))
 (defn function-at [(k i64)] (-> u64) (load (index (.functions (get tables)) k)))
 
 ;;; The kinds of values. One that is counted has a kind below 0.
@@ -176,6 +187,7 @@
 (const STRING -7)
 (const ROPE -6)
 (const BYTECODE -2)
+(const FUNCTION-BYTECODE -2)
 (const OBJECT -1)
 (const INT 0)
 (const BOOL 1)
@@ -196,6 +208,14 @@
 (defn about [(o i64) (what i64)] (-> i64)
   (let [t (get tables) o (if (< o (known TEMPORARY)) o (+ o (known TEMPORARIES)))]
     (cast i64 (load (index (.opcodes t) (+ (* o (known OPCODE-STRIDE)) (+ (known OPCODE-SIZE) what)))))))
+;;; What js_jit_other does.
+(defn done-as-is? [(o i64)] (-> bool)
+  (or (or (or (or (= o op/TO-PROPKEY) (= o op/TO-PROPKEY2)) (or (= o op/TO-OBJECT) (= o op/CHECK-OBJECT)))
+          (or (or (= o op/COPY-DATA-PROPERTIES) (= o op/DEFINE-ARRAY-EL)) (or (= o op/APPEND) (or (= o op/DELETE) (= o op/PRIVATE-IN)))))
+      (or (or (or (or (= o op/APPLY) (= o op/REGEXP)) (or (= o op/PRIVATE-SYMBOL) (= o op/GET-PRIVATE-FIELD)))
+              (or (or (= o op/PUT-PRIVATE-FIELD) (= o op/DEFINE-PRIVATE-FIELD)) (or (= o op/CHECK-BRAND) (= o op/ADD-BRAND))))
+          (or (or (or (= o op/SET-NAME) (= o op/SET-NAME-COMPUTED)) (or (= o op/SET-PROTO) (= o op/SET-HOME-OBJECT)))
+              (or (or (= o op/DEFINE-METHOD) (= o op/DEFINE-METHOD-COMPUTED)) (or (= o op/GET-SUPER-VALUE) (= o op/PUSH-BIGINT-I32)))))))
 (defn size-of [(o i64)] (-> i64) (about o 0))
 (defn pops [(o i64)] (-> i64) (about o 1))
 (defn pushes [(o i64)] (-> i64) (about o 2))

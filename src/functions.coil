@@ -39,9 +39,12 @@
    (texts i64)               ; what had the property was a string: 1, with the prototype in shapes, or 2 for its length
    (many i64)])              ; there was more than there is room for
 
+;;; A word of a site that is written after all that goes with it. The compiler's thread asks for it by this
+;;; before it looks at any of that, or it may see the word and not yet the rest.
+(defn published [(at (ptr u64))] (-> u64) (p/cast u64 (atomic/read (p/cast (ptr i64) at))))
 ;;; How many different functions of bytecode were called.
 (defn called [(s (ptr Site))] (-> i64)
-  (let [(mut n) 0] (while (and (< n KINDS) (!= (load (index (field s callees) n)) 0)) (set! n (+ n 1))) n))
+  (let [(mut n) 0] (while (and (< n KINDS) (!= (published (index (field s callees) n)) 0)) (set! n (+ n 1))) n))
 (defn chain-of [(site (ptr Site)) (i i64)] (-> (ptr Chain)) (p/cast (ptr Chain) (load (index (field site chains) i))))
 ;;; Objects that inherit each from the next, with the shapes they had.
 (const LINKS 8)
@@ -64,6 +67,8 @@
    (written (ptr u8))        ; whether each argument is written to
    (flags i64)               ; STRICT, DERIVED
    (open bool)               ; compiled code may call it with a frame that is not the interpreter's
+   (plain bool)              ; and it has nothing in that but its arguments, variables and stack
+   (holds i64)               ; how many of its variables closures may have
    (handles bool)            ; it has handlers of its own, or parts that are gone to as to a function
    (pins (ArrayList Pin)) (chains (ArrayList (ptr Chain)))])
 
@@ -83,10 +88,25 @@
     (and (= (.op x) op/PUSH-ATOM-VALUE)
          (and (and (< next (.size f)) (not (jumped-to? f next)))
               (and (= (byte-at (.code f) next) op/GET-ARRAY-EL) (= (& (.n x) 0x80000000) 0))))))
+;;; `typeof x === "..."` and the like are one instruction too: twice which type that is, and one more if it
+;;; is not to be; -1 if it is something else.
+(const TYPEOF-IS 1000)
+(defn asked-type [(f (ptr Fn)) (pc i64)] (-> i64)
+  (let [code (.code f) next (+ pc 1) then (+ next (size-of op/PUSH-ATOM-VALUE))]
+    (if (and (and (= (byte-at code pc) op/TYPEOF) (< then (.size f)))
+             (and (= (byte-at code next) op/PUSH-ATOM-VALUE) (not (or (jumped-to? f next) (jumped-to? f then)))))
+        (let [o (byte-at code then) atom (.n (plain code next)) no (or (= o op/NEQ) (= o op/STRICT-NEQ)) (mut which) -1]
+          (when (or no (or (= o op/EQ) (= o op/STRICT-EQ)))
+            (for [i (range 0 6)] (when (= (known (+ TYPES i)) atom) (set! which (+ (* 2 i) (if no 1 0))))))
+          which)
+        -1)))
 (defn plain-in [(f (ptr Fn)) (pc i64)] (-> Plain)
+  (if (>= (asked-type f pc) 0) (Plain :op TYPEOF-IS :n (asked-type f pc)) (plain-named f pc)))
+(defn plain-named [(f (ptr Fn)) (pc i64)] (-> Plain)
   (if (named? f pc) (Plain :op op/GET-FIELD :n (& (.n (plain (.code f) pc)) 0xffffffff)) (plain (.code f) pc)))
 (defn after [(f (ptr Fn)) (pc i64)] (-> i64)
-  (let [next (+ pc (size-of (byte-at (.code f) pc)))] (if (named? f pc) (+ next (size-of (byte-at (.code f) next))) next)))
+  (let [next (+ pc (size-of (byte-at (.code f) pc)))]
+    (if (>= (asked-type f pc) 0) (+ next (+ 1 (size-of op/PUSH-ATOM-VALUE))) (if (named? f pc) (+ next (size-of (byte-at (.code f) next))) next))))
 (defn captured? [(f (ptr Fn)) (k i64)] (-> bool) (!= (load (index (.captured f) k)) (: 0 u8)))
 
 (defn come! [(f (ptr Fn)) (waiting (mut (ArrayList i64))) (from i64) (to i64) (height i64) (catching i64)] (-> void)
@@ -110,6 +130,12 @@
         :else at))
 (defn caught-from [(f (ptr Fn)) (at i64)] (-> i64) (+ (height-at f at) (if (= (byte-at (.code f) at) op/CATCH) 0 1)))
 
+;;; What a function may do before its own code: its parameters. Compiled code does all of these itself.
+(defn begins-with? [(p i64)] (-> bool)
+  (or (or (or (or (= p op/SET-LOC-UNINITIALIZED) (or (= p op/PUT-LOC) (= p op/SET-LOC))) (or (= p op/GET-LOC) (or (= p op/GET-ARG) (= p op/PUT-ARG))))
+          (or (or (= p op/SET-ARG) (or (= p op/SPECIAL-OBJECT) (= p op/REST))) (or (= p op/DUP) (or (= p op/DROP) (= p op/UNDEFINED)))))
+      (or (or (or (= p op/IS-UNDEFINED) (or (= p op/IF-FALSE) (= p op/IF-TRUE))) (or (= p op/GOTO) (or (= p op/PUSH-I32) (= p op/PUSH-CONST))))
+          (or (or (= p op/PUSH-TRUE) (or (= p op/PUSH-FALSE) (= p op/NULL))) (or (= p op/CHECK-CTOR) (or (= p op/FCLOSURE) (= p op/OBJECT)))))))
 ;;; None if it does something that is not looked into.
 (defn describe [(b u64)] (-> (ptr Fn))
   (let [f (zeros [Fn] 1)
@@ -171,12 +197,20 @@
     (free! (mut waiting))
     ; It does not, if something in it asks for more of its frame than there is in one of ours.
     (set! (.open f) simple)
-    (for [k (range 0 (+ (.args f) (.vars f)))] (when (captured? f k) (set! (.open f) false)))
-    (let [(mut pc) 0]
+    (set! (.plain f) simple)
+    (set! (.holds f) (short-of b (known B-VAR-REFS)))
+    (when (> (.holds f) 0) (set! (.plain f) false))
+    (for [k (range 0 (+ (.args f) (.vars f)))] (when (captured? f k) (set! (.plain f) false)))
+    (let [(mut pc) 0 (mut begins) true]
       (while (< pc size)
-        (let [x (plain code pc) p (.op x)]
-          (when (or (or (and (= p op/SPECIAL-OBJECT) (not (or (= (.n x) THIS-FUNCTION) (= (.n x) HOME-OBJECT)))) (= p op/REST)) (or (or (= p op/CLOSE-LOC) (= p op/RETURN-ASYNC)) (or (= p op/USING-DISPOSE) (and (>= p op/INITIAL-YIELD) (<= p op/AWAIT)))))
-            (set! (.open f) false))
+        (let [x (plain code pc) p (.op x) of-call (or (= p op/REST) (and (= p op/SPECIAL-OBJECT) (not (or (= (.n x) THIS-FUNCTION) (= (.n x) HOME-OBJECT)))))]
+          (when (or of-call (= p op/CLOSE-LOC)) (set! (.plain f) false))
+          ; What it was called with is only known till it is gone on with in the interpreter.
+          (when (or (and of-call (or (not begins) (and (= p op/SPECIAL-OBJECT) (> (.n x) HOME-OBJECT))))
+                    (or (= p op/RETURN-ASYNC) (or (= p op/USING-DISPOSE) (and (>= p op/INITIAL-YIELD) (<= p op/AWAIT)))))
+            (set! (.open f) false)
+            (set! (.plain f) false))
+          (when (not (begins-with? p)) (set! begins false))
           (set! pc (+ pc (size-of (byte-at code pc)))))))
     (set! (.sites f) (zeros [Site] (+ (.many-sites f) 1)))
     (if simple f (do (free-description! f) (p/cast (ptr Fn) 0)))))
@@ -207,7 +241,7 @@
     (for [i (range 0 KINDS)] (when (= (load (index (field s shapes) i)) shape) (set! found true)))
     found))
 (defn kinds [(s (ptr Site))] (-> i64)
-  (let [(mut n) 0] (while (and (< n KINDS) (!= (load (index (field s shapes) n)) (: 0 u64))) (set! n (+ n 1))) n))
+  (let [(mut n) 0] (while (and (< n KINDS) (!= (published (index (field s shapes) n)) (: 0 u64))) (set! n (+ n 1))) n))
 ;;; An object of `shape` had the property at `place`, as `chain` and `left` say. The compiler's thread
 ;;; reads this: a shape is there once all about it is.
 (defn note-shape! [(f (ptr Fn)) (s (ptr Site)) (shape u64) (place i64) (chain (ptr Chain)) (left u64)] (-> void)

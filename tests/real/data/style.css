@@ -1,0 +1,300 @@
+.a0 > .b:hover, #c0[x="y"] { color: #000; margin: 0px auto 0 -0em; background: url("i0.png") no-repeat }
+@media (max-width: 300px) { .a0::before { content: "\201C"; color: blue } }
+.a1 > .b:hover, #c1[x="y"] { color: #001; margin: 1px auto 0 -1em; background: url("i1.png") no-repeat }
+@media (max-width: 301px) { .a1::before { content: "\201C"; color: blue } }
+.a2 > .b:hover, #c2[x="y"] { color: #002; margin: 2px auto 0 -2em; background: url("i2.png") no-repeat }
+@media (max-width: 302px) { .a2::before { content: "\201C"; color: blue } }
+.a3 > .b:hover, #c3[x="y"] { color: #003; margin: 3px auto 0 -3em; background: url("i3.png") no-repeat }
+@media (max-width: 303px) { .a3::before { content: "\201C"; color: blue } }
+.a4 > .b:hover, #c4[x="y"] { color: #004; margin: 4px auto 0 -4em; background: url("i4.png") no-repeat }
+@media (max-width: 304px) { .a4::before { content: "\201C"; color: blue } }
+.a5 > .b:hover, #c5[x="y"] { color: #005; margin: 5px auto 0 -5em; background: url("i5.png") no-repeat }
+@media (max-width: 305px) { .a5::before { content: "\201C"; color: blue } }
+.a6 > .b:hover, #c6[x="y"] { color: #006; margin: 6px auto 0 -6em; background: url("i6.png") no-repeat }
+@media (max-width: 306px) { .a6::before { content: "\201C"; color: blue } }
+.a7 > .b:hover, #c7[x="y"] { color: #007; margin: 7px auto 0 -7em; background: url("i7.png") no-repeat }
+@media (max-width: 307px) { .a7::before { content: "\201C"; color: blue } }
+.a8 > .b:hover, #c8[x="y"] { color: #008; margin: 8px auto 0 -8em; background: url("i8.png") no-repeat }
+@media (max-width: 308px) { .a8::before { content: "\201C"; color: blue } }
+.a9 > .b:hover, #c9[x="y"] { color: #009; margin: 9px auto 0 -9em; background: url("i9.png") no-repeat }
+@media (max-width: 309px) { .a9::before { content: "\201C"; color: blue } }
+.a10 > .b:hover, #c10[x="y"] { color: #00a; margin: 10px auto 0 -10em; background: url("i10.png") no-repeat }
+@media (max-width: 310px) { .a10::before { content: "\201C"; color: blue } }
+.a11 > .b:hover, #c11[x="y"] { color: #00b; margin: 11px auto 0 -11em; background: url("i11.png") no-repeat }
+@media (max-width: 311px) { .a11::before { content: "\201C"; color: blue } }
+.a12 > .b:hover, #c12[x="y"] { color: #00c; margin: 12px auto 0 -12em; background: url("i12.png") no-repeat }
+@media (max-width: 312px) { .a12::before { content: "\201C"; color: blue } }
+.a13 > .b:hover, #c13[x="y"] { color: #00d; margin: 13px auto 0 -13em; background: url("i13.png") no-repeat }
+@media (max-width: 313px) { .a13::before { content: "\201C"; color: blue } }
+.a14 > .b:hover, #c14[x="y"] { color: #00e; margin: 14px auto 0 -14em; background: url("i14.png") no-repeat }
+@media (max-width: 314px) { .a14::before { content: "\201C"; color: blue } }
+.a15 > .b:hover, #c15[x="y"] { color: #00f; margin: 15px auto 0 -15em; background: url("i15.png") no-repeat }
+@media (max-width: 315px) { .a15::before { content: "\201C"; color: blue } }
+.a16 > .b:hover, #c16[x="y"] { color: #010; margin: 16px auto 0 -16em; background: url("i16.png") no-repeat }
+@media (max-width: 316px) { .a16::before { content: "\201C"; color: blue } }
+.a17 > .b:hover, #c17[x="y"] { color: #011; margin: 17px auto 0 -17em; background: url("i17.png") no-repeat }
+@media (max-width: 317px) { .a17::before { content: "\201C"; color: blue } }
+.a18 > .b:hover, #c18[x="y"] { color: #012; margin: 18px auto 0 -18em; background: url("i18.png") no-repeat }
+@media (max-width: 318px) { .a18::before { content: "\201C"; color: blue } }
+.a19 > .b:hover, #c19[x="y"] { color: #013; margin: 19px auto 0 -19em; background: url("i19.png") no-repeat }
+@media (max-width: 319px) { .a19::before { content: "\201C"; color: blue } }
+.a20 > .b:hover, #c20[x="y"] { color: #014; margin: 20px auto 0 -20em; background: url("i20.png") no-repeat }
+@media (max-width: 320px) { .a20::before { content: "\201C"; color: blue } }
+.a21 > .b:hover, #c21[x="y"] { color: #015; margin: 21px auto 0 -21em; background: url("i21.png") no-repeat }
+@media (max-width: 321px) { .a21::before { content: "\201C"; color: blue } }
+.a22 > .b:hover, #c22[x="y"] { color: #016; margin: 22px auto 0 -22em; background: url("i22.png") no-repeat }
+@media (max-width: 322px) { .a22::before { content: "\201C"; color: blue } }
+.a23 > .b:hover, #c23[x="y"] { color: #017; margin: 23px auto 0 -23em; background: url("i23.png") no-repeat }
+@media (max-width: 323px) { .a23::before { content: "\201C"; color: blue } }
+.a24 > .b:hover, #c24[x="y"] { color: #018; margin: 24px auto 0 -24em; background: url("i24.png") no-repeat }
+@media (max-width: 324px) { .a24::before { content: "\201C"; color: blue } }
+.a25 > .b:hover, #c25[x="y"] { color: #019; margin: 25px auto 0 -25em; background: url("i25.png") no-repeat }
+@media (max-width: 325px) { .a25::before { content: "\201C"; color: blue } }
+.a26 > .b:hover, #c26[x="y"] { color: #01a; margin: 26px auto 0 -26em; background: url("i26.png") no-repeat }
+@media (max-width: 326px) { .a26::before { content: "\201C"; color: blue } }
+.a27 > .b:hover, #c27[x="y"] { color: #01b; margin: 27px auto 0 -27em; background: url("i27.png") no-repeat }
+@media (max-width: 327px) { .a27::before { content: "\201C"; color: blue } }
+.a28 > .b:hover, #c28[x="y"] { color: #01c; margin: 28px auto 0 -28em; background: url("i28.png") no-repeat }
+@media (max-width: 328px) { .a28::before { content: "\201C"; color: blue } }
+.a29 > .b:hover, #c29[x="y"] { color: #01d; margin: 29px auto 0 -29em; background: url("i29.png") no-repeat }
+@media (max-width: 329px) { .a29::before { content: "\201C"; color: blue } }
+.a30 > .b:hover, #c30[x="y"] { color: #01e; margin: 30px auto 0 -30em; background: url("i30.png") no-repeat }
+@media (max-width: 330px) { .a30::before { content: "\201C"; color: blue } }
+.a31 > .b:hover, #c31[x="y"] { color: #01f; margin: 31px auto 0 -31em; background: url("i31.png") no-repeat }
+@media (max-width: 331px) { .a31::before { content: "\201C"; color: blue } }
+.a32 > .b:hover, #c32[x="y"] { color: #020; margin: 32px auto 0 -32em; background: url("i32.png") no-repeat }
+@media (max-width: 332px) { .a32::before { content: "\201C"; color: blue } }
+.a33 > .b:hover, #c33[x="y"] { color: #021; margin: 33px auto 0 -33em; background: url("i33.png") no-repeat }
+@media (max-width: 333px) { .a33::before { content: "\201C"; color: blue } }
+.a34 > .b:hover, #c34[x="y"] { color: #022; margin: 34px auto 0 -34em; background: url("i34.png") no-repeat }
+@media (max-width: 334px) { .a34::before { content: "\201C"; color: blue } }
+.a35 > .b:hover, #c35[x="y"] { color: #023; margin: 35px auto 0 -35em; background: url("i35.png") no-repeat }
+@media (max-width: 335px) { .a35::before { content: "\201C"; color: blue } }
+.a36 > .b:hover, #c36[x="y"] { color: #024; margin: 36px auto 0 -36em; background: url("i36.png") no-repeat }
+@media (max-width: 336px) { .a36::before { content: "\201C"; color: blue } }
+.a37 > .b:hover, #c37[x="y"] { color: #025; margin: 37px auto 0 -37em; background: url("i37.png") no-repeat }
+@media (max-width: 337px) { .a37::before { content: "\201C"; color: blue } }
+.a38 > .b:hover, #c38[x="y"] { color: #026; margin: 38px auto 0 -38em; background: url("i38.png") no-repeat }
+@media (max-width: 338px) { .a38::before { content: "\201C"; color: blue } }
+.a39 > .b:hover, #c39[x="y"] { color: #027; margin: 39px auto 0 -39em; background: url("i39.png") no-repeat }
+@media (max-width: 339px) { .a39::before { content: "\201C"; color: blue } }
+.a40 > .b:hover, #c40[x="y"] { color: #028; margin: 40px auto 0 -40em; background: url("i40.png") no-repeat }
+@media (max-width: 340px) { .a40::before { content: "\201C"; color: blue } }
+.a41 > .b:hover, #c41[x="y"] { color: #029; margin: 41px auto 0 -41em; background: url("i41.png") no-repeat }
+@media (max-width: 341px) { .a41::before { content: "\201C"; color: blue } }
+.a42 > .b:hover, #c42[x="y"] { color: #02a; margin: 42px auto 0 -42em; background: url("i42.png") no-repeat }
+@media (max-width: 342px) { .a42::before { content: "\201C"; color: blue } }
+.a43 > .b:hover, #c43[x="y"] { color: #02b; margin: 43px auto 0 -43em; background: url("i43.png") no-repeat }
+@media (max-width: 343px) { .a43::before { content: "\201C"; color: blue } }
+.a44 > .b:hover, #c44[x="y"] { color: #02c; margin: 44px auto 0 -44em; background: url("i44.png") no-repeat }
+@media (max-width: 344px) { .a44::before { content: "\201C"; color: blue } }
+.a45 > .b:hover, #c45[x="y"] { color: #02d; margin: 45px auto 0 -45em; background: url("i45.png") no-repeat }
+@media (max-width: 345px) { .a45::before { content: "\201C"; color: blue } }
+.a46 > .b:hover, #c46[x="y"] { color: #02e; margin: 46px auto 0 -46em; background: url("i46.png") no-repeat }
+@media (max-width: 346px) { .a46::before { content: "\201C"; color: blue } }
+.a47 > .b:hover, #c47[x="y"] { color: #02f; margin: 47px auto 0 -47em; background: url("i47.png") no-repeat }
+@media (max-width: 347px) { .a47::before { content: "\201C"; color: blue } }
+.a48 > .b:hover, #c48[x="y"] { color: #030; margin: 48px auto 0 -48em; background: url("i48.png") no-repeat }
+@media (max-width: 348px) { .a48::before { content: "\201C"; color: blue } }
+.a49 > .b:hover, #c49[x="y"] { color: #031; margin: 49px auto 0 -49em; background: url("i49.png") no-repeat }
+@media (max-width: 349px) { .a49::before { content: "\201C"; color: blue } }
+.a50 > .b:hover, #c50[x="y"] { color: #032; margin: 50px auto 0 -50em; background: url("i50.png") no-repeat }
+@media (max-width: 350px) { .a50::before { content: "\201C"; color: blue } }
+.a51 > .b:hover, #c51[x="y"] { color: #033; margin: 51px auto 0 -51em; background: url("i51.png") no-repeat }
+@media (max-width: 351px) { .a51::before { content: "\201C"; color: blue } }
+.a52 > .b:hover, #c52[x="y"] { color: #034; margin: 52px auto 0 -52em; background: url("i52.png") no-repeat }
+@media (max-width: 352px) { .a52::before { content: "\201C"; color: blue } }
+.a53 > .b:hover, #c53[x="y"] { color: #035; margin: 53px auto 0 -53em; background: url("i53.png") no-repeat }
+@media (max-width: 353px) { .a53::before { content: "\201C"; color: blue } }
+.a54 > .b:hover, #c54[x="y"] { color: #036; margin: 54px auto 0 -54em; background: url("i54.png") no-repeat }
+@media (max-width: 354px) { .a54::before { content: "\201C"; color: blue } }
+.a55 > .b:hover, #c55[x="y"] { color: #037; margin: 55px auto 0 -55em; background: url("i55.png") no-repeat }
+@media (max-width: 355px) { .a55::before { content: "\201C"; color: blue } }
+.a56 > .b:hover, #c56[x="y"] { color: #038; margin: 56px auto 0 -56em; background: url("i56.png") no-repeat }
+@media (max-width: 356px) { .a56::before { content: "\201C"; color: blue } }
+.a57 > .b:hover, #c57[x="y"] { color: #039; margin: 57px auto 0 -57em; background: url("i57.png") no-repeat }
+@media (max-width: 357px) { .a57::before { content: "\201C"; color: blue } }
+.a58 > .b:hover, #c58[x="y"] { color: #03a; margin: 58px auto 0 -58em; background: url("i58.png") no-repeat }
+@media (max-width: 358px) { .a58::before { content: "\201C"; color: blue } }
+.a59 > .b:hover, #c59[x="y"] { color: #03b; margin: 59px auto 0 -59em; background: url("i59.png") no-repeat }
+@media (max-width: 359px) { .a59::before { content: "\201C"; color: blue } }
+.a60 > .b:hover, #c60[x="y"] { color: #03c; margin: 60px auto 0 -60em; background: url("i60.png") no-repeat }
+@media (max-width: 360px) { .a60::before { content: "\201C"; color: blue } }
+.a61 > .b:hover, #c61[x="y"] { color: #03d; margin: 61px auto 0 -61em; background: url("i61.png") no-repeat }
+@media (max-width: 361px) { .a61::before { content: "\201C"; color: blue } }
+.a62 > .b:hover, #c62[x="y"] { color: #03e; margin: 62px auto 0 -62em; background: url("i62.png") no-repeat }
+@media (max-width: 362px) { .a62::before { content: "\201C"; color: blue } }
+.a63 > .b:hover, #c63[x="y"] { color: #03f; margin: 63px auto 0 -63em; background: url("i63.png") no-repeat }
+@media (max-width: 363px) { .a63::before { content: "\201C"; color: blue } }
+.a64 > .b:hover, #c64[x="y"] { color: #040; margin: 64px auto 0 -64em; background: url("i64.png") no-repeat }
+@media (max-width: 364px) { .a64::before { content: "\201C"; color: blue } }
+.a65 > .b:hover, #c65[x="y"] { color: #041; margin: 65px auto 0 -65em; background: url("i65.png") no-repeat }
+@media (max-width: 365px) { .a65::before { content: "\201C"; color: blue } }
+.a66 > .b:hover, #c66[x="y"] { color: #042; margin: 66px auto 0 -66em; background: url("i66.png") no-repeat }
+@media (max-width: 366px) { .a66::before { content: "\201C"; color: blue } }
+.a67 > .b:hover, #c67[x="y"] { color: #043; margin: 67px auto 0 -67em; background: url("i67.png") no-repeat }
+@media (max-width: 367px) { .a67::before { content: "\201C"; color: blue } }
+.a68 > .b:hover, #c68[x="y"] { color: #044; margin: 68px auto 0 -68em; background: url("i68.png") no-repeat }
+@media (max-width: 368px) { .a68::before { content: "\201C"; color: blue } }
+.a69 > .b:hover, #c69[x="y"] { color: #045; margin: 69px auto 0 -69em; background: url("i69.png") no-repeat }
+@media (max-width: 369px) { .a69::before { content: "\201C"; color: blue } }
+.a70 > .b:hover, #c70[x="y"] { color: #046; margin: 70px auto 0 -70em; background: url("i70.png") no-repeat }
+@media (max-width: 370px) { .a70::before { content: "\201C"; color: blue } }
+.a71 > .b:hover, #c71[x="y"] { color: #047; margin: 71px auto 0 -71em; background: url("i71.png") no-repeat }
+@media (max-width: 371px) { .a71::before { content: "\201C"; color: blue } }
+.a72 > .b:hover, #c72[x="y"] { color: #048; margin: 72px auto 0 -72em; background: url("i72.png") no-repeat }
+@media (max-width: 372px) { .a72::before { content: "\201C"; color: blue } }
+.a73 > .b:hover, #c73[x="y"] { color: #049; margin: 73px auto 0 -73em; background: url("i73.png") no-repeat }
+@media (max-width: 373px) { .a73::before { content: "\201C"; color: blue } }
+.a74 > .b:hover, #c74[x="y"] { color: #04a; margin: 74px auto 0 -74em; background: url("i74.png") no-repeat }
+@media (max-width: 374px) { .a74::before { content: "\201C"; color: blue } }
+.a75 > .b:hover, #c75[x="y"] { color: #04b; margin: 75px auto 0 -75em; background: url("i75.png") no-repeat }
+@media (max-width: 375px) { .a75::before { content: "\201C"; color: blue } }
+.a76 > .b:hover, #c76[x="y"] { color: #04c; margin: 76px auto 0 -76em; background: url("i76.png") no-repeat }
+@media (max-width: 376px) { .a76::before { content: "\201C"; color: blue } }
+.a77 > .b:hover, #c77[x="y"] { color: #04d; margin: 77px auto 0 -77em; background: url("i77.png") no-repeat }
+@media (max-width: 377px) { .a77::before { content: "\201C"; color: blue } }
+.a78 > .b:hover, #c78[x="y"] { color: #04e; margin: 78px auto 0 -78em; background: url("i78.png") no-repeat }
+@media (max-width: 378px) { .a78::before { content: "\201C"; color: blue } }
+.a79 > .b:hover, #c79[x="y"] { color: #04f; margin: 79px auto 0 -79em; background: url("i79.png") no-repeat }
+@media (max-width: 379px) { .a79::before { content: "\201C"; color: blue } }
+.a80 > .b:hover, #c80[x="y"] { color: #050; margin: 80px auto 0 -80em; background: url("i80.png") no-repeat }
+@media (max-width: 380px) { .a80::before { content: "\201C"; color: blue } }
+.a81 > .b:hover, #c81[x="y"] { color: #051; margin: 81px auto 0 -81em; background: url("i81.png") no-repeat }
+@media (max-width: 381px) { .a81::before { content: "\201C"; color: blue } }
+.a82 > .b:hover, #c82[x="y"] { color: #052; margin: 82px auto 0 -82em; background: url("i82.png") no-repeat }
+@media (max-width: 382px) { .a82::before { content: "\201C"; color: blue } }
+.a83 > .b:hover, #c83[x="y"] { color: #053; margin: 83px auto 0 -83em; background: url("i83.png") no-repeat }
+@media (max-width: 383px) { .a83::before { content: "\201C"; color: blue } }
+.a84 > .b:hover, #c84[x="y"] { color: #054; margin: 84px auto 0 -84em; background: url("i84.png") no-repeat }
+@media (max-width: 384px) { .a84::before { content: "\201C"; color: blue } }
+.a85 > .b:hover, #c85[x="y"] { color: #055; margin: 85px auto 0 -85em; background: url("i85.png") no-repeat }
+@media (max-width: 385px) { .a85::before { content: "\201C"; color: blue } }
+.a86 > .b:hover, #c86[x="y"] { color: #056; margin: 86px auto 0 -86em; background: url("i86.png") no-repeat }
+@media (max-width: 386px) { .a86::before { content: "\201C"; color: blue } }
+.a87 > .b:hover, #c87[x="y"] { color: #057; margin: 87px auto 0 -87em; background: url("i87.png") no-repeat }
+@media (max-width: 387px) { .a87::before { content: "\201C"; color: blue } }
+.a88 > .b:hover, #c88[x="y"] { color: #058; margin: 88px auto 0 -88em; background: url("i88.png") no-repeat }
+@media (max-width: 388px) { .a88::before { content: "\201C"; color: blue } }
+.a89 > .b:hover, #c89[x="y"] { color: #059; margin: 89px auto 0 -89em; background: url("i89.png") no-repeat }
+@media (max-width: 389px) { .a89::before { content: "\201C"; color: blue } }
+.a90 > .b:hover, #c90[x="y"] { color: #05a; margin: 90px auto 0 -90em; background: url("i90.png") no-repeat }
+@media (max-width: 390px) { .a90::before { content: "\201C"; color: blue } }
+.a91 > .b:hover, #c91[x="y"] { color: #05b; margin: 91px auto 0 -91em; background: url("i91.png") no-repeat }
+@media (max-width: 391px) { .a91::before { content: "\201C"; color: blue } }
+.a92 > .b:hover, #c92[x="y"] { color: #05c; margin: 92px auto 0 -92em; background: url("i92.png") no-repeat }
+@media (max-width: 392px) { .a92::before { content: "\201C"; color: blue } }
+.a93 > .b:hover, #c93[x="y"] { color: #05d; margin: 93px auto 0 -93em; background: url("i93.png") no-repeat }
+@media (max-width: 393px) { .a93::before { content: "\201C"; color: blue } }
+.a94 > .b:hover, #c94[x="y"] { color: #05e; margin: 94px auto 0 -94em; background: url("i94.png") no-repeat }
+@media (max-width: 394px) { .a94::before { content: "\201C"; color: blue } }
+.a95 > .b:hover, #c95[x="y"] { color: #05f; margin: 95px auto 0 -95em; background: url("i95.png") no-repeat }
+@media (max-width: 395px) { .a95::before { content: "\201C"; color: blue } }
+.a96 > .b:hover, #c96[x="y"] { color: #060; margin: 96px auto 0 -96em; background: url("i96.png") no-repeat }
+@media (max-width: 396px) { .a96::before { content: "\201C"; color: blue } }
+.a97 > .b:hover, #c97[x="y"] { color: #061; margin: 97px auto 0 -97em; background: url("i97.png") no-repeat }
+@media (max-width: 397px) { .a97::before { content: "\201C"; color: blue } }
+.a98 > .b:hover, #c98[x="y"] { color: #062; margin: 98px auto 0 -98em; background: url("i98.png") no-repeat }
+@media (max-width: 398px) { .a98::before { content: "\201C"; color: blue } }
+.a99 > .b:hover, #c99[x="y"] { color: #063; margin: 99px auto 0 -99em; background: url("i99.png") no-repeat }
+@media (max-width: 399px) { .a99::before { content: "\201C"; color: blue } }
+.a100 > .b:hover, #c100[x="y"] { color: #064; margin: 100px auto 0 -100em; background: url("i100.png") no-repeat }
+@media (max-width: 400px) { .a100::before { content: "\201C"; color: blue } }
+.a101 > .b:hover, #c101[x="y"] { color: #065; margin: 101px auto 0 -101em; background: url("i101.png") no-repeat }
+@media (max-width: 401px) { .a101::before { content: "\201C"; color: blue } }
+.a102 > .b:hover, #c102[x="y"] { color: #066; margin: 102px auto 0 -102em; background: url("i102.png") no-repeat }
+@media (max-width: 402px) { .a102::before { content: "\201C"; color: blue } }
+.a103 > .b:hover, #c103[x="y"] { color: #067; margin: 103px auto 0 -103em; background: url("i103.png") no-repeat }
+@media (max-width: 403px) { .a103::before { content: "\201C"; color: blue } }
+.a104 > .b:hover, #c104[x="y"] { color: #068; margin: 104px auto 0 -104em; background: url("i104.png") no-repeat }
+@media (max-width: 404px) { .a104::before { content: "\201C"; color: blue } }
+.a105 > .b:hover, #c105[x="y"] { color: #069; margin: 105px auto 0 -105em; background: url("i105.png") no-repeat }
+@media (max-width: 405px) { .a105::before { content: "\201C"; color: blue } }
+.a106 > .b:hover, #c106[x="y"] { color: #06a; margin: 106px auto 0 -106em; background: url("i106.png") no-repeat }
+@media (max-width: 406px) { .a106::before { content: "\201C"; color: blue } }
+.a107 > .b:hover, #c107[x="y"] { color: #06b; margin: 107px auto 0 -107em; background: url("i107.png") no-repeat }
+@media (max-width: 407px) { .a107::before { content: "\201C"; color: blue } }
+.a108 > .b:hover, #c108[x="y"] { color: #06c; margin: 108px auto 0 -108em; background: url("i108.png") no-repeat }
+@media (max-width: 408px) { .a108::before { content: "\201C"; color: blue } }
+.a109 > .b:hover, #c109[x="y"] { color: #06d; margin: 109px auto 0 -109em; background: url("i109.png") no-repeat }
+@media (max-width: 409px) { .a109::before { content: "\201C"; color: blue } }
+.a110 > .b:hover, #c110[x="y"] { color: #06e; margin: 110px auto 0 -110em; background: url("i110.png") no-repeat }
+@media (max-width: 410px) { .a110::before { content: "\201C"; color: blue } }
+.a111 > .b:hover, #c111[x="y"] { color: #06f; margin: 111px auto 0 -111em; background: url("i111.png") no-repeat }
+@media (max-width: 411px) { .a111::before { content: "\201C"; color: blue } }
+.a112 > .b:hover, #c112[x="y"] { color: #070; margin: 112px auto 0 -112em; background: url("i112.png") no-repeat }
+@media (max-width: 412px) { .a112::before { content: "\201C"; color: blue } }
+.a113 > .b:hover, #c113[x="y"] { color: #071; margin: 113px auto 0 -113em; background: url("i113.png") no-repeat }
+@media (max-width: 413px) { .a113::before { content: "\201C"; color: blue } }
+.a114 > .b:hover, #c114[x="y"] { color: #072; margin: 114px auto 0 -114em; background: url("i114.png") no-repeat }
+@media (max-width: 414px) { .a114::before { content: "\201C"; color: blue } }
+.a115 > .b:hover, #c115[x="y"] { color: #073; margin: 115px auto 0 -115em; background: url("i115.png") no-repeat }
+@media (max-width: 415px) { .a115::before { content: "\201C"; color: blue } }
+.a116 > .b:hover, #c116[x="y"] { color: #074; margin: 116px auto 0 -116em; background: url("i116.png") no-repeat }
+@media (max-width: 416px) { .a116::before { content: "\201C"; color: blue } }
+.a117 > .b:hover, #c117[x="y"] { color: #075; margin: 117px auto 0 -117em; background: url("i117.png") no-repeat }
+@media (max-width: 417px) { .a117::before { content: "\201C"; color: blue } }
+.a118 > .b:hover, #c118[x="y"] { color: #076; margin: 118px auto 0 -118em; background: url("i118.png") no-repeat }
+@media (max-width: 418px) { .a118::before { content: "\201C"; color: blue } }
+.a119 > .b:hover, #c119[x="y"] { color: #077; margin: 119px auto 0 -119em; background: url("i119.png") no-repeat }
+@media (max-width: 419px) { .a119::before { content: "\201C"; color: blue } }
+.a120 > .b:hover, #c120[x="y"] { color: #078; margin: 120px auto 0 -120em; background: url("i120.png") no-repeat }
+@media (max-width: 420px) { .a120::before { content: "\201C"; color: blue } }
+.a121 > .b:hover, #c121[x="y"] { color: #079; margin: 121px auto 0 -121em; background: url("i121.png") no-repeat }
+@media (max-width: 421px) { .a121::before { content: "\201C"; color: blue } }
+.a122 > .b:hover, #c122[x="y"] { color: #07a; margin: 122px auto 0 -122em; background: url("i122.png") no-repeat }
+@media (max-width: 422px) { .a122::before { content: "\201C"; color: blue } }
+.a123 > .b:hover, #c123[x="y"] { color: #07b; margin: 123px auto 0 -123em; background: url("i123.png") no-repeat }
+@media (max-width: 423px) { .a123::before { content: "\201C"; color: blue } }
+.a124 > .b:hover, #c124[x="y"] { color: #07c; margin: 124px auto 0 -124em; background: url("i124.png") no-repeat }
+@media (max-width: 424px) { .a124::before { content: "\201C"; color: blue } }
+.a125 > .b:hover, #c125[x="y"] { color: #07d; margin: 125px auto 0 -125em; background: url("i125.png") no-repeat }
+@media (max-width: 425px) { .a125::before { content: "\201C"; color: blue } }
+.a126 > .b:hover, #c126[x="y"] { color: #07e; margin: 126px auto 0 -126em; background: url("i126.png") no-repeat }
+@media (max-width: 426px) { .a126::before { content: "\201C"; color: blue } }
+.a127 > .b:hover, #c127[x="y"] { color: #07f; margin: 127px auto 0 -127em; background: url("i127.png") no-repeat }
+@media (max-width: 427px) { .a127::before { content: "\201C"; color: blue } }
+.a128 > .b:hover, #c128[x="y"] { color: #080; margin: 128px auto 0 -128em; background: url("i128.png") no-repeat }
+@media (max-width: 428px) { .a128::before { content: "\201C"; color: blue } }
+.a129 > .b:hover, #c129[x="y"] { color: #081; margin: 129px auto 0 -129em; background: url("i129.png") no-repeat }
+@media (max-width: 429px) { .a129::before { content: "\201C"; color: blue } }
+.a130 > .b:hover, #c130[x="y"] { color: #082; margin: 130px auto 0 -130em; background: url("i130.png") no-repeat }
+@media (max-width: 430px) { .a130::before { content: "\201C"; color: blue } }
+.a131 > .b:hover, #c131[x="y"] { color: #083; margin: 131px auto 0 -131em; background: url("i131.png") no-repeat }
+@media (max-width: 431px) { .a131::before { content: "\201C"; color: blue } }
+.a132 > .b:hover, #c132[x="y"] { color: #084; margin: 132px auto 0 -132em; background: url("i132.png") no-repeat }
+@media (max-width: 432px) { .a132::before { content: "\201C"; color: blue } }
+.a133 > .b:hover, #c133[x="y"] { color: #085; margin: 133px auto 0 -133em; background: url("i133.png") no-repeat }
+@media (max-width: 433px) { .a133::before { content: "\201C"; color: blue } }
+.a134 > .b:hover, #c134[x="y"] { color: #086; margin: 134px auto 0 -134em; background: url("i134.png") no-repeat }
+@media (max-width: 434px) { .a134::before { content: "\201C"; color: blue } }
+.a135 > .b:hover, #c135[x="y"] { color: #087; margin: 135px auto 0 -135em; background: url("i135.png") no-repeat }
+@media (max-width: 435px) { .a135::before { content: "\201C"; color: blue } }
+.a136 > .b:hover, #c136[x="y"] { color: #088; margin: 136px auto 0 -136em; background: url("i136.png") no-repeat }
+@media (max-width: 436px) { .a136::before { content: "\201C"; color: blue } }
+.a137 > .b:hover, #c137[x="y"] { color: #089; margin: 137px auto 0 -137em; background: url("i137.png") no-repeat }
+@media (max-width: 437px) { .a137::before { content: "\201C"; color: blue } }
+.a138 > .b:hover, #c138[x="y"] { color: #08a; margin: 138px auto 0 -138em; background: url("i138.png") no-repeat }
+@media (max-width: 438px) { .a138::before { content: "\201C"; color: blue } }
+.a139 > .b:hover, #c139[x="y"] { color: #08b; margin: 139px auto 0 -139em; background: url("i139.png") no-repeat }
+@media (max-width: 439px) { .a139::before { content: "\201C"; color: blue } }
+.a140 > .b:hover, #c140[x="y"] { color: #08c; margin: 140px auto 0 -140em; background: url("i140.png") no-repeat }
+@media (max-width: 440px) { .a140::before { content: "\201C"; color: blue } }
+.a141 > .b:hover, #c141[x="y"] { color: #08d; margin: 141px auto 0 -141em; background: url("i141.png") no-repeat }
+@media (max-width: 441px) { .a141::before { content: "\201C"; color: blue } }
+.a142 > .b:hover, #c142[x="y"] { color: #08e; margin: 142px auto 0 -142em; background: url("i142.png") no-repeat }
+@media (max-width: 442px) { .a142::before { content: "\201C"; color: blue } }
+.a143 > .b:hover, #c143[x="y"] { color: #08f; margin: 143px auto 0 -143em; background: url("i143.png") no-repeat }
+@media (max-width: 443px) { .a143::before { content: "\201C"; color: blue } }
+.a144 > .b:hover, #c144[x="y"] { color: #090; margin: 144px auto 0 -144em; background: url("i144.png") no-repeat }
+@media (max-width: 444px) { .a144::before { content: "\201C"; color: blue } }
+.a145 > .b:hover, #c145[x="y"] { color: #091; margin: 145px auto 0 -145em; background: url("i145.png") no-repeat }
+@media (max-width: 445px) { .a145::before { content: "\201C"; color: blue } }
+.a146 > .b:hover, #c146[x="y"] { color: #092; margin: 146px auto 0 -146em; background: url("i146.png") no-repeat }
+@media (max-width: 446px) { .a146::before { content: "\201C"; color: blue } }
+.a147 > .b:hover, #c147[x="y"] { color: #093; margin: 147px auto 0 -147em; background: url("i147.png") no-repeat }
+@media (max-width: 447px) { .a147::before { content: "\201C"; color: blue } }
+.a148 > .b:hover, #c148[x="y"] { color: #094; margin: 148px auto 0 -148em; background: url("i148.png") no-repeat }
+@media (max-width: 448px) { .a148::before { content: "\201C"; color: blue } }
+.a149 > .b:hover, #c149[x="y"] { color: #095; margin: 149px auto 0 -149em; background: url("i149.png") no-repeat }
+@media (max-width: 449px) { .a149::before { content: "\201C"; color: blue } }

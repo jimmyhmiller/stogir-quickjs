@@ -1,0 +1,1 @@
+import * as R from 'ramda'; const a = R.range(0, 1500); const f = R.pipe(R.map(R.add(3)), R.filter(x => x % 2 == 0), R.groupBy(x => String(x % 7)), R.map(R.sum)); export default () => JSON.stringify([f(a), R.sortBy(R.negate, a).slice(0, 3), R.path(['a', 0, 'b'], { a: [{ b: 3 }] })]);

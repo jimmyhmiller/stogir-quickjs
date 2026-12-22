@@ -5,6 +5,7 @@
 (module js.first)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
+(import "coil.cc" :as cc)
 (import "coil.primitive" :as p)
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as cop)
@@ -303,7 +304,18 @@
       (= o op/NULL) (put! b s top (const! b 0) (const! b NULL))
       (= o op/PUSH-FALSE) (put! b s top (const! b 0) (const! b BOOL))
       (= o op/PUSH-TRUE) (put! b s top (const! b 1) (const! b BOOL))
-      (= o op/PUSH-ATOM-VALUE) (ask! b F-ATOM-VALUE pc h [(const! b n)])
+      (= o op/PUSH-ATOM-VALUE)
+        (do
+          ; The compiler's thread may not look for it.
+          (when (= (.better b) 0)
+            (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 i64] u64) (p/cast (ptr i8) (function-at F-ATOM-STRING)))]
+              (set! (.builtin site) (go (pointer-of (.b fun) (known B-REALM)) n))))
+          (if (= (.builtin site) 0)
+              (ask! b F-ATOM-VALUE pc h [(const! b n)])
+              (let [v (word! b (.builtin site))]
+                (count-up! b v)
+                (put! b s top v (const! b STRING)))))
+      (= o TYPEOF-IS) (ask! b F-TYPEOF-IS pc h [(const! b n)])
       (= o op/PUSH-EMPTY-STRING) (ask! b F-EMPTY-STRING pc h [])
       (= o op/PUSH-THIS)
         (let [easy (block! b) slow (cold! b) done (block! b) k (kind! b (.st b) (known ST-THIS))]
@@ -452,6 +464,11 @@
           (for [i (range (+ to 1) at)] (free-value! b (load! b s (* 16 i)) (kind! b s (* 16 i))))
           (put! b s (* 16 to) v k))
       (= o op/NOP) (do)
+      (= o op/THROW) (do (ask-for! b F-OTHER pc h [(const! b o) (const! b 0) (const! b 0)]) (leave! b THROWN next h) (set! on false))
+      (done-as-is? o)
+        (let [size (size-of o)]
+          (ask! b F-OTHER pc h [(const! b o) (const! b (cond (= size 2) (byte-at code (+ pc 1)) (= size 3) (u16-at code (+ pc 1)) (>= size 5) (u32-at code (+ pc 1)) :else 0))
+                                (const! b (if (= o op/DEFINE-METHOD-COMPUTED) (byte-at code (+ pc 1)) (if (= size 6) (byte-at code (+ pc 5)) 0)))]))
       :else (do (leave! b INTERPRET pc h) (set! on false)))
     on))
 

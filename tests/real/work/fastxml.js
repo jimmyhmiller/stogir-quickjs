@@ -1,0 +1,1 @@
+import { XMLParser, XMLBuilder } from 'fast-xml-parser'; const x = '<r>' + Array.from({ length: 200 }, (_, i) => `<i id="${i}"><n>name ${i}</n><v>${i / 3}</v></i>`).join('') + '</r>'; export default () => { const o = new XMLParser({ ignoreAttributes: false }).parse(x); return hash(JSON.stringify(o) + new XMLBuilder({ ignoreAttributes: false }).build(o)); }

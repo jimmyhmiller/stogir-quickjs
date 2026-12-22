@@ -30,7 +30,8 @@ class G:
         if k<.4: return f'({s.expr(d-1,sc)} {r.choice("=== !== ==".split())} {s.expr(d-1,sc)})'
         if k<.47: return f'({s.expr(d-1,sc)} {r.choice(["&&","||","??"])} ({s.expr(d-1,sc)}))'
         if k<.5: return f'!{s.expr(d-1,sc)}'
-        if k<.53: return f'typeof {s.atom(sc)}'
+        if k<.515: return f'typeof {s.atom(sc)}'
+        if k<.53: return f'(typeof {s.atom(sc)} {r.choice("=== !== == !=".split())} "{r.choice("undefined object function number string boolean symbol".split())}")'
         if k<.57: return f'({s.expr(d-1,sc)} ? {s.expr(d-1,sc)} : {s.expr(d-1,sc)})'
         if k<.7 and s.funs: f,a=r.choice(s.funs); return f'{f}({s.args(a,d,sc)})'
         if k<.8: return f'{s.obj()}.{r.choice(["x","y","z","x","w","g"])}'
@@ -110,7 +111,7 @@ let g1 = 1, g2 = 2, o1, o2, o3, h1 = q => q, arr = [1, 2, 3, 4.5, 6], ds = new F
         s.nums=['t']; s.loops.add('t'); s.depth=1; s.stmts(r.randint(3,7),2,['t'],False)
         o.append('  g1 = h1(1); if (g1 == null) g1 = 1; } catch (e) { out(say(e)); g1 = 3; if (typeof g2 !== "number") g2 = 2; } }')
         o.append('out(g1); out(g2); out(o1.x); out(o2.y); out(o3.z); out(arr.length); out(o1); out(ds[3]);'); return '\n'.join(o)
-modes=[dict(zip(('QJS_JIT_USES','QJS_JIT_BETTER','QJS_JIT_WAIT'),m)) for m in (('0','1000000000'),('0','2','1'),('2','7','1'),('0','3'),('0','40','1'))]
+modes=[dict(zip(('QJS_JIT_USES','QJS_JIT_BETTER','QJS_JIT_WAIT'),m)) for m in (('0','1000000000'),('0','2','1'),('2','7','1'),('0','3'),('0','40','1'),('0','9'))]
 def run(f,e):
     try: r=subprocess.run([QJS,'-d',f],capture_output=True,stdin=subprocess.DEVNULL,timeout=15,env=dict(os.environ,**e))
     except subprocess.TimeoutExpired: return ('timeout',)
@@ -129,4 +130,4 @@ def one(seed):
 if __name__=='__main__':
     os.makedirs(R+'build/fuzz',exist_ok=True)
     with cf.ThreadPoolExecutor(int(os.environ.get('THREADS','6'))) as ex: rs=list(ex.map(one,range(int(sys.argv[1]),int(sys.argv[2]))))
-    print(len(rs),'programs;',sum(x[1]=='skip' for x in rs),'skipped; ended',{k:sum(x[2]==k for x in rs) for k in {x[2] for x in rs}}); print('BAD',[x for x in rs if x[1] and x[1]!='skip'][:12])
+    print(len(rs),'programs;',sum(x[1]=='skip' for x in rs),'skipped; ended',{k:sum(x[2]==k for x in rs) for k in {x[2] for x in rs}}); wrong=[x for x in rs if x[1] and x[1]!='skip']; print('BAD',wrong[:12]); sys.exit(1 if wrong else 0)

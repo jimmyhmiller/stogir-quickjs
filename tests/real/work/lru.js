@@ -1,0 +1,1 @@
+import { LRUCache } from 'lru-cache'; export default () => { const c = new LRUCache({ max: 500 }); let h = 0; for (let i = 0; i < 12000; i++) { const k = 'k' + (i * i) % 1300; if (c.get(k) !== undefined) h++; else c.set(k, i); } return h + ',' + c.size; }

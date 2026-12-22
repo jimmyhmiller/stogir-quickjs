@@ -1,0 +1,8 @@
+// typeof against names, and strict equality of everything with everything.
+const all = [undefined, null, true, false, 0, -0, 1, 1.5, NaN, "", "a", "ab", "a" + String.fromCharCode(98), "\u4321", 5n, 2n ** 70n, Symbol.iterator, {}, [], () => 1, class {}, Math.max, function () {}, new Proxy({}, {}), new Proxy(() => 1, {}), /x/, new String("a"), Object.create(null)];
+let rope = "x"; for (let i = 0; i < 9; i++) rope += "yz" + i; all.push(rope, "xyz0yz1yz2yz3yz4yz5yz6yz7yz8");
+function kind(x) { let r = ""; if (typeof x === "undefined") r += "u"; if (typeof x === "object") r += "o"; if (typeof x === "function") r += "f"; if (typeof x === "number") r += "n"; if (typeof x == "string") r += "s"; if (typeof x !== "boolean") r += "B"; if (typeof x != "string") r += "S"; if (typeof x === "bigint") r += "b"; if (typeof x === "symbol") r += "y"; if (typeof x === "strin") r += "?"; return r + typeof x; }
+function same(x, y) { return (x === y ? 1 : 0) + (x !== y ? 2 : 0) + (x === "ab" ? 4 : 0) + ("a" !== y ? 8 : 0); }
+function texts(x, y) { return x === y; } function objs(x, y) { return x === y; } function nums(x) { return typeof x === "number" ? x + 1 : typeof x === "string" ? x.length : -1; }
+let r; for (let k = 0; k < 40; k++) { r = []; for (const x of all) { r.push(kind(x)); let row = ""; for (const y of all) row += same(x, y).toString(16); r.push(row); } r.push(texts("ab", "a" + "b"), texts("ab", "ac"), texts("ab", rope), objs(all[17], all[17]), objs(all[17], all[18]), nums(k), nums("four"), nums(1.5)); }
+r.push(texts(1, 1), texts("1", 1), texts({}, "a"), objs(1, all[17]), objs(null, null), objs(NaN, NaN), objs(1, 1.0)); console.log(r.join("\n"));

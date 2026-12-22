@@ -1,0 +1,98 @@
+;;; Out of better code where it cannot go on. What is where is told in a table at each such place
+;;; (js.better, tell-scope!): all goes from there into the interpreter's frame, and what is in place of
+;;; a call is gone on with in the interpreter till it is done (js_jit_resume), from the innermost. The
+;;; function itself is then gone on with by whoever runs it.
+(module js.leaving)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "native-backend.jit.code" :as code)
+(import "native-backend.jit.states" :as states)
+(import "native-backend.jit.tier" :as tier)
+(import "js.quickjs" :use *)
+(import "js.functions" :use *)
+(import "js.build" :use *)
+(import "js.better" :as better)
+
+;;; One of the functions the code was in, the outermost first: what is told of it, and which of that is told.
+(defstruct Left [(words (ArrayList u64)) (kinds (ptr u32)) (count i64) (fun (ptr Fn)) (pc i64)])
+;;; Of each the first words are these; the last ones only of one in place of a call.
+(const AT-ST 0) (const AT-SF 1) (const AT-ARGS 2) (const AT-VARS 3) (const AT-STACK 4)
+(const AT-FUNC 5) (const AT-THIS 6) (const AT-THIS-KIND 7) (const AT-CREATED 8) (const AT-BASE 9)
+
+(defn word-in [(x (ptr Left)) (i i64)] (-> u64) (get (.words x) i))
+(defn number-in [(x (ptr Left)) (i i64)] (-> i64) (p/cast i64 (get (.words x) i)))
+(defn counted-kind? [(k i64)] (-> bool) (< k 0))
+(defn put-value! [(to u64) (v u64) (k i64)] (-> void) (put-word! to 0 (p/cast i64 v)) (put-word! to 8 k))
+(defn let-go! [(rt u64) (what u64) (kind i64)] (-> void)
+  (when (counted-kind? kind)
+    (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] void) (p/cast (ptr i8) (function-at F-FREE-VALUE)))
+          n (- (load (count-of what)) (: 1 i32))]
+      (store! (count-of what) n)
+      (when (<= n (: 0 i32)) (go rt what kind)))))
+
+;;; What is in its places below `below` of the stack goes into the frame; what it has above is let go of.
+(defn put-back! [(x (ptr Left)) (inner bool) (below i64) (rt u64)] (-> void)
+  (let [args (.args (.fun x)) vars (.vars (.fun x)) (mut i) (if inner 10 5)]
+    (for [writing [false true]]
+      (set! i (if inner 10 5))
+      (while (< i (.count x))
+        (let [told (cast i64 (load (p/index (.kinds x) i))) k (>> told 8) own (& (>> told 4) 15) type (& told 15)
+              v (word-in x i) kind (if (= type better/ANY) (number-in x (+ i 1)) (better/kind-of-type type)) at (- k (+ args vars))]
+          (set! i (+ i (if (= type better/ANY) 2 1)))
+          (cond
+            (>= at below) (when (and (not writing) (= own better/OWNED)) (let-go! rt v kind))
+            writing
+              (do (when (and (!= own better/OWNED) (counted-kind? kind)) (store! (count-of v) (+ (load (count-of v)) (: 1 i32))))
+                  (put-value! (cond (< k args) (+ (word-in x AT-ARGS) (cast u64 (* 16 k))) (< at 0) (+ (word-in x AT-VARS) (cast u64 (* 16 (- k args)))) :else (+ (word-in x AT-STACK) (cast u64 (* 16 at)))) v kind))))))))
+
+(defn place-of-left [(x (ptr Left))] (-> u64) (p/cast u64 (index (.code (.fun x)) (.pc x))))
+
+(defn leave :cc (cc/NativeCc::C) [(record u64) (t (ptr tier/Tiers)) (how i64) (stops u64) (h i64)] (-> i64)
+  (let [frame (code/caller record) v (tier/version-of! t frame) told (field v states) site (code/site-of (field v made) frame) depth (states/depth-of told site)
+        all (zeros [Left] depth) heap (malloc-allocator)]
+    (when (!= stops 0) (let [n (p/cast (ptr i32) stops)] (store! n (+ (load n) (: 1 i32)))))
+    (for [i (range 0 depth)]
+      (let [x (index all i)]
+        (set! (.words x) (ArrayList::new [u64] heap))
+        (let [a (states/read! told (field v made) frame site i (field x words))]
+          (set! (.kinds x) (elem (field told kinds) (.first a)))
+          (set! (.count x) (.count a))
+          (set! (.fun x) (p/cast (ptr Fn) (.function a)))
+          (set! (.pc x) (.place a)))))
+    (let [root (index all 0) st (word-in root AT-ST) ctx (pointer-of st (known ST-CTX)) rt (pointer-of ctx (known CTX-RT))
+          resume (p/cast (fnptr (cc/NativeCc::C) [u64 u64 u64 u64 i64 u64 i64 i64 u64 u64] i32) (p/cast (ptr i8) (function-at F-RESUME)))
+          (mut thrown) (= how THROWN) (mut height) h]
+      ; The frames there are, for whoever looks.
+      (for [i (range 0 (- depth 1))]
+        (let [x (index all i) sf (word-in x AT-SF) f (.fun x)]
+          (put-word! sf (known SF-PC) (p/cast i64 (place-of-left x)))
+          (when (> i 0)
+            (put-word! sf (known SF-PREV) (number-in (index all (- i 1)) AT-SF))
+            (put-value! (+ sf (cast u64 (known SF-FUNC))) (word-in x AT-FUNC) OBJECT)
+            (p/store! (p/cast (ptr u16) (+ sf (cast u64 (known SF-STRICT)))) (cast u16 (| (& (.flags f) STRICT) (if (= (word-in x AT-CREATED) 0) 0 256))))
+            (put-word! sf (known SF-OWNER) 0)
+            (p/store! (p/cast (ptr i32) (+ sf (cast u64 (known SF-CAPTURES)))) (cast i32 (<< (.args f) 16)))
+            (put-word! sf (known SF-ARGS) (number-in x AT-ARGS))
+            (put-word! sf (known SF-VARS) (number-in x AT-VARS))
+            (put-word! (word-in x AT-ST) (known ST-CTX) (p/cast i64 ctx)))))
+      (put-back! (index all (- depth 1)) (> depth 1) h rt)
+      (for [j (range 1 depth)]
+        (let [x (index all (- depth j)) o (index all (- (- depth j) 1)) base (number-in x AT-BASE) to (+ (word-in o AT-STACK) (cast u64 (* 16 base))) created (word-in x AT-CREATED)]
+          (put-word! rt (known RT-FRAME) (number-in o AT-SF))
+          (let [bad (< (cast i64 (resume ctx (word-in x AT-ARGS) (word-in x AT-FUNC) (word-in x AT-THIS) (number-in x AT-THIS-KIND) (place-of-left x) height (if thrown 1 0) to 0)) 0)]
+            (put-word! rt (known RT-FRAME) (number-in root AT-SF))
+            ; What `new` made, unless there is another object.
+            (when (!= created 0)
+              (if (or bad (= (word-of to 8) OBJECT))
+                  (let-go! rt created OBJECT)
+                  (let [v (pointer-of to 0) k (word-of to 8)] (put-value! to created OBJECT) (let-go! rt v k))))
+            (put-back! o (< j (- depth 1)) base rt)
+            (set! thrown bad)
+            (set! height (if bad base (+ base 1))))))
+      (put-word! st (known ST-PC) (p/cast i64 (place-of-left root)))
+      (put-word! st (known ST-SP) (+ (number-in root AT-STACK) (* 16 height)))
+      (for [i (range 0 depth)] (free! (field (index all i) words)))
+      (free-memory (p/cast (ptr u8) all))
+      (if (and (> depth 1) thrown) THROWN how))))

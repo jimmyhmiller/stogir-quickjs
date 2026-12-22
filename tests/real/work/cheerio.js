@@ -1,0 +1,1 @@
+import { load } from 'cheerio/slim'; const x = '<div>' + Array.from({ length: 200 }, (_, i) => `<p class="c${i % 5}" id=p${i}>t <b>${i}</b></p>`).join('') + '</div>'; export default () => { const $ = load(x); $('p.c3 b').each((i, e) => { $(e).text('z' + i); }); return $('p').length + ',' + $('.c2').text().length + hash($.html()); }

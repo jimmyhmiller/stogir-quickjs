@@ -1,0 +1,1 @@
+import d from 'dayjs'; export default () => { let t = d(1.7e12), s = ''; for (let i = 0; i < 800; i++) { t = t.add(i % 40, 'hour').startOf(i % 2 ? 'hour' : 'minute'); s += t.toISOString(); } return hash(s); }

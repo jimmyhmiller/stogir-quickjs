@@ -1,0 +1,1 @@
+import D from 'decimal.js'; export default () => { let s = new D(0); for (let i = 1; i < 400; i++) s = s.plus(new D(1).div(i).times(i % 3 ? 1 : -1)); return s.toString() + new D(2).sqrt() + new D(3).pow(2.5) + new D(1).exp(); }

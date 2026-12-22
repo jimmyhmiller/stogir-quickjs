@@ -1,0 +1,1 @@
+import { produce } from 'immer'; export default () => { let s = { l: Array.from({ length: 50 }, (_, i) => ({ i, d: false })), n: { c: 0 } }; for (let i = 0; i < 600; i++) s = produce(s, d => { d.l[i % 50].d = !d.l[i % 50].d; d.n.c++; if (i % 10 == 0) d.l.push({ i, d: true }); }); return hash(JSON.stringify(s)); }
