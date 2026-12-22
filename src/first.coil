@@ -182,7 +182,7 @@
   (let [on (block! b) here (block! b) at (address! b site) shape (load! b at (offset-of (field (none-of [Site]) shapes)))]
     (if! b (compare b cir/P-EQ (load! b o (known O-SHAPE)) shape) on no)
     (at! b on)
-    (if! b (compare b cir/P-EQ (load! b at (offset-of (field (none-of [Site]) holders))) (const! b 0)) here no)
+    (if! b (compare b cir/P-EQ (op2 b cop/OP-OR (load! b at (offset-of (field (none-of [Site]) chains))) (load! b at (offset-of (field (none-of [Site]) afters)))) (const! b 0)) here no)
     (at! b here)
     (op2 b cop/OP-ADD (load! b o (known O-PROPS)) (op2 b cop/OP-SHL (load! b at (offset-of (field (none-of [Site]) places))) (const! b 4)))))
 

@@ -39,35 +39,60 @@
 (defn place-from [(pc i64)] (-> i64) (if (= pc 0) tier/START pc))
 (defn used :cc (cc/NativeCc::C) [(t (ptr tier/Tiers)) (f (ptr tier/Function)) (pc i64)] (-> u64) (tier/used! t f (place-from pc)))
 
-;;; Where an object of the shape that `o` has now finds `atom`, if that is a plain value of its own or
-;;; of what it inherits from at once.
-(defn note-property! [(f (ptr Fn)) (s (ptr Site)) (o u64) (atom i64) (inherited bool)] (-> void)
-  (let [shape (pointer-of o (known O-SHAPE))]
-    (if (not (shared? shape)) (set! (.many s) 1) (when (not (known-shape? s shape))
+;;; Where an object of the shape that `o` has now finds `atom`, if that is a plain value.
+(defn note-property! [(f (ptr Fn)) (s (ptr Site)) (o u64) (atom i64)] (-> void)
+  (let [shape (pointer-of o (known O-SHAPE)) none (p/cast (ptr Chain) 0)]
+    (when (not (known-shape? s shape))
       (let [at (place-of shape atom)]
-        (if (>= at 0)
-            (if (= (& (flags-of shape at) FLAG-KIND) 0) (note-shape! f s shape at 0) (set! (.many s) 1))
-            (let [holder (pointer-of shape (known SHAPE-PROTO))
-                  has (if (or (= holder 0) (not (shared? (pointer-of holder (known O-SHAPE))))) -1 (place-of (pointer-of holder (known O-SHAPE)) atom))]
-              (if (and inherited (and (>= has 0) (= (& (flags-of (pointer-of holder (known O-SHAPE)) has) FLAG-KIND) 0)))
-                  (note-shape! f s shape has holder)
-                  (set! (.many s) 1)))))))))
+        (cond
+          (or (not (shared? shape)) (= (kinds s) KINDS)) (set! (.many s) 1)
+          (>= at 0) (if (= (& (flags-of shape at) FLAG-KIND) 0) (note-shape! f s shape at none 0) (set! (.many s) 1))
+          ; An array of numbers does not look further for these.
+          (or (= atom (known ATOM-NAN)) (= atom (known ATOM-INFINITY))) (set! (.many s) 1)
+          :else
+            (let [c (chain-to! f shape atom)
+                  has (if (= (p/cast i64 c) 0) (: 0 u64) (last-shape c))
+                  there (if (= has 0) -1 (place-of has atom))]
+              (if (and (>= there 0) (= (& (flags-of has there) FLAG-KIND) 0))
+                  (note-shape! f s shape there c 0)
+                  (set! (.many s) 1))))))))
 (defn object-at [(sp u64) (down i64)] (-> u64)
   (if (= (half-of sp (- 8 (* 16 (+ down 1)))) OBJECT) (pointer-of sp (- 0 (* 16 (+ down 1)))) (: 0 u64)))
 
 (defn get-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (keep i64) (f (ptr Fn))] (-> i64)
   (let [o (object-at sp 0) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at (if (= keep 1) F-GET-FIELD2 F-GET-FIELD))))]
-    (if (= o 0) (store! (index (field s seen) OTHER) (: 1 u8)) (note-property! f s o atom true))
+    (if (= o 0) (store! (index (field s seen) OTHER) (: 1 u8)) (note-property! f s o atom))
     (cast i64 (go st sp atom))))
 (defn put-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
   (let [o (object-at sp 1) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at F-PUT-FIELD)))]
     (if (= o 0)
-        (store! (index (field s seen) OTHER) (: 1 u8))
+        (do (store! (index (field s seen) OTHER) (: 1 u8)) (cast i64 (go st sp atom)))
         ; Only what is there and may be written: the length of an array does more.
-        (let [shape (pointer-of o (known O-SHAPE)) at (place-of shape atom)]
-          (when (and (and (>= at 0) (shared? shape)) (= (& (flags-of shape at) (| FLAG-KIND (| FLAG-WRITABLE FLAG-LENGTH))) FLAG-WRITABLE))
-            (note-shape! f s shape at 0))))
-    (cast i64 (go st sp atom))))
+        (let [shape (pointer-of o (known O-SHAPE)) at (place-of shape atom) none (p/cast (ptr Chain) 0)]
+          (cond
+            (or (known-shape? s shape) (!= (.many s) 0)) (cast i64 (go st sp atom))
+            (or (not (shared? shape)) (= (kinds s) KINDS)) (do (set! (.many s) 1) (cast i64 (go st sp atom)))
+            (>= at 0)
+              (do (if (= (& (flags-of shape at) (| FLAG-KIND (| FLAG-WRITABLE FLAG-LENGTH))) FLAG-WRITABLE)
+                      (note-shape! f s shape at none 0)
+                      (set! (.many s) 1))
+                  (cast i64 (go st sp atom)))
+            ; Some do more than that.
+            (!= (short-of o (known O-CLASS)) (known CLASS-OBJECT)) (do (set! (.many s) 1) (cast i64 (go st sp atom)))
+            :else
+              ; It gets the property, unless something it inherits has a say in that.
+              (let [c (chain-to! f shape atom)]
+                (pin! f shape SHAPE)
+                ; The instruction lets go of the object.
+                (store! (count-of o) (+ (load (count-of o)) (: 1 i32)))
+                (let [r (cast i64 (go st sp atom)) after (pointer-of o (known O-SHAPE)) n (half-of shape (known SHAPE-COUNT))]
+                  (if (and (and (>= r 0) (!= (p/cast i64 c) 0))
+                           (and (and (< (if (= (last-shape c) 0) -1 (place-of (last-shape c) atom)) 0) (and (!= after shape) (shared? after)))
+                                (and (= (half-of after (known SHAPE-COUNT)) (+ n 1)) (= (place-of after atom) n))))
+                      (note-shape! f s shape n c after)
+                      (set! (.many s) 1))
+                  (let-go! (pointer-of (pointer-of st (known ST-CTX)) (known CTX-RT)) o OBJECT)
+                  r)))))))
 
 (defn note-callee! [(f (ptr Fn)) (s (ptr Site)) (o u64)] (-> void)
   (let [b (if (and (!= o 0) (= (short-of o (known O-CLASS)) (known CLASS-FUNCTION))) (pointer-of o (known O-BYTECODE)) (: 0 u64))]
@@ -135,7 +160,8 @@
                :put-field (tier/name! t "put-field" (code-address (p/cast (ptr i8) (fnptr-of put-field))))
                :call (tier/name! t "call" (code-address (p/cast (ptr i8) (fnptr-of call))))
                :call-method (tier/name! t "call-method" (code-address (p/cast (ptr i8) (fnptr-of call-method))))
-               :construct (tier/name! t "construct" (code-address (p/cast (ptr i8) (fnptr-of construct))))))
+               :construct (tier/name! t "construct" (code-address (p/cast (ptr i8) (fnptr-of construct))))
+               :go-on (tier/name! t "go-on" (code-address (p/cast (ptr i8) (fnptr-of go-on))))))
     j))
 (defn stop :cc (cc/NativeCc::C) [(j (ptr Jit))] (-> void)
   (tier/free-tiers! (.tiers j))
@@ -145,15 +171,17 @@
   (let [f (describe b)]
     (when (!= (p/cast i64 f) 0) (set! (.tiered f) (tier/function! (.tiers j) (p/cast u64 f))))
     f))
+(defn let-go! [(rt u64) (what u64) (kind i64)] (-> void)
+  (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] void) (p/cast (ptr i8) (function-at F-FREE-VALUE)))
+        n (- (load (count-of what)) (: 1 i32))]
+    (store! (count-of what) n)
+    (when (<= n (: 0 i32)) (go rt what kind))))
 (defn free-function :cc (cc/NativeCc::C) [(j (ptr Jit)) (f (ptr Fn))] (-> void)
   (tier/free-function! (.tiers j) (.tiered f))
   (for [x (.pins f)]
     (if (= (.kind x) SHAPE)
         (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64] void) (p/cast (ptr i8) (function-at F-FREE-SHAPE)))] (go (.rt j) (.what x)))
-        (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] void) (p/cast (ptr i8) (function-at F-FREE-VALUE)))
-              n (- (load (count-of (.what x))) (: 1 i32))]
-          (store! (count-of (.what x)) n)
-          (when (<= n (: 0 i32)) (go (.rt j) (.what x) (.kind x))))))
+        (let-go! (.rt j) (.what x) (.kind x))))
   (free-description! f))
 ;;; What is counted for the function, for the collector of cycles.
 (defn mark :cc (cc/NativeCc::C) [(_ u64) (f (ptr Fn)) (rt u64) (each (fnptr (cc/NativeCc::C) [u64 u64] void))] (-> void)
@@ -165,8 +193,23 @@
         v (if (or (= level tier/FIRST) (tier/none? better)) (tier/first! t me place) better)]
     (tier/unlock! t)
     v))
-(defn run :cc (cc/NativeCc::C) [(j (ptr Jit)) (f (ptr Fn)) (st u64)] (-> i32)
-  (let [t (.tiers j) me (.tiered f) (mut how) AGAIN]
+(defn run :cc (cc/NativeCc::C) [(j (ptr Jit)) (f (ptr Fn)) (st u64)] (-> i32) (cast i32 (run-on (.tiers j) f st AGAIN)))
+;;; What compiled code called gave back `how`, with something left to do: whatever that is is done. All that
+;;; was in its frame is let go of, and what it returned is in `st`; below 0 if it threw.
+(defn go-on :cc (cc/NativeCc::C) [(t (ptr tier/Tiers)) (f (ptr Fn)) (st u64) (how i64)] (-> i64)
+  (let [how (if (>= how AGAIN) (run-on t f st how) how) ctx (pointer-of st (known ST-CTX)) rt (pointer-of ctx (known CTX-RT)) sf (pointer-of st (known ST-SF))
+        args (pointer-of st (known ST-ARGS)) sp (pointer-of st (known ST-SP)) before (pointer-of sf (known SF-PREV))]
+    (store! (p/cast (ptr u64) (+ rt (cast u64 (known RT-FRAME)))) before)
+    (if (= how DONE)
+        (do (for [i (range 0 (/ (cast i64 (- sp args)) 16))]
+              (let [at (+ args (cast u64 (* 16 i))) k (word-of at 8)]
+                (when (< k 0) (let-go! rt (pointer-of at 0) k))))
+            0)
+        (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 u64 u64 i64 u64 i64 i64 u64] i32) (p/cast (ptr i8) (function-at F-RESUME)))]
+          (cast i64 (go ctx args (pointer-of st (known ST-FUNC)) (pointer-of st (known ST-THIS)) (word-of st (+ (known ST-THIS) 8)) (pointer-of st (known ST-PC))
+                        (/ (cast i64 (- sp (pointer-of st (known ST-STACK)))) 16) (if (= how THROWN) 1 0) (+ st (cast u64 (known ST-RET)))))))))
+(defn run-on [(t (ptr tier/Tiers)) (f (ptr Fn)) (st u64) (from i64)] (-> i64)
+  (let [me (.tiered f) (mut how) from]
     (while (>= how AGAIN)
       ; What is no number there is the better code that could not go on.
       (when (> how AGAIN) (tier/left! t (p/cast (ptr tier/Version) how)))
@@ -176,7 +219,7 @@
                      :else (.entry me))
             go (p/cast (fnptr (cc/NativeCc::C) [u64] i64) (p/cast (ptr i8) at))]
         (set! how (go st))))
-    (cast i32 how)))
+    how))
 
 (export-c [start :as "stogir_js_start"] [stop :as "stogir_js_stop"] [function :as "stogir_js_function"]
           [free-function :as "stogir_js_free_function"] [mark :as "stogir_js_mark"] [run :as "stogir_js_run"])

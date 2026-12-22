@@ -14,10 +14,13 @@
 (extern free-memory :as "free" :cc (cc/NativeCc::C) [(ptr u8)] (-> void))
 
 (const KINDS 4)
+(const STRICT 1)
+(const DERIVED 2)
 ;;; `seen` has 1 at each of these that was: of arithmetic whether both were integers, whether one was a
 ;;; float, whether two integers gave none, whether there was something else. `yes` and `no` count a
-;;; branch's ways. Of a property there are up to KINDS shapes, and for each the place of the property;
-;;; `holders` has the object that has it if it is one the first inherits from, with the shape that has.
+;;; branch's ways. Of a property there are up to KINDS shapes, and for each the place of the property. If
+;;; that depends on what the object inherits from there is a Chain; the last of it has the property, or
+;;; if there is a shape in `afters` none has, and the object gets that shape as it gets the property.
 (const INTS 0)
 (const FLOATS 1)
 (const OVER 2)
@@ -25,10 +28,13 @@
 (defstruct Site
   [(seen (array u8 8)) (yes i64) (no i64)
    (got i64)                 ; the kinds of what it gave: bit 9 + the kind of each
-   (shapes (array u64 KINDS)) (places (array i64 KINDS)) (holders (array u64 KINDS)) (holder-shapes (array u64 KINDS))
+   (shapes (array u64 KINDS)) (places (array i64 KINDS)) (chains (array u64 KINDS)) (afters (array u64 KINDS))
    (callee u64)              ; the bytecode called, or 0
    (many i64)])              ; there was more than there is room for
 
+;;; Objects that inherit each from the next, with the shapes they had.
+(const LINKS 8)
+(defstruct Chain [(length i64) (objects (array u64 LINKS)) (shapes (array u64 LINKS))])
 ;;; Something of QuickJS's that is counted once for the function, as long as that is there.
 (defstruct Pin [(what u64) (kind i64)])
 (const SHAPE -3)
@@ -45,8 +51,9 @@
    (sites (ptr Site)) (many-sites i64)
    (stops (ptr i32))         ; how often better code could not go on at each
    (written (ptr u8))        ; whether each argument is written to
+   (flags i64)               ; STRICT, DERIVED
    (handles bool)            ; it has handlers of its own, or parts that are gone to as to a function
-   (pins (ArrayList Pin))])
+   (pins (ArrayList Pin)) (chains (ArrayList (ptr Chain)))])
 
 (defn zeros [T] [(n i64)] (-> (ptr T))
   (let [at (memory (max n 1) (sizeof T))]
@@ -94,6 +101,7 @@
     (set! (.vars f) (short-of b (known B-VARS)))
     (set! (.stack f) (short-of b (known B-STACK)))
     (set! (.pins f) (ArrayList::new [Pin] (malloc-allocator)))
+    (set! (.chains f) (ArrayList::new [(ptr Chain)] (malloc-allocator)))
     (set! (.heights f) (zeros [i32] (+ size 1)))
     (set! (.begins f) (zeros [u8] (+ size 1)))
     (set! (.catches f) (zeros [i32] (+ size 1)))
@@ -103,6 +111,7 @@
     (set! (index (.catches f) 0) (: -1 i32))
     (let [all (+ (.args f) (.vars f)) asks (.captured (get tables))]
       (set! (.captured f) (zeros [u8] all))
+      (set! (.flags f) (cast i64 (asks b -1)))
       (for [k (range 0 all)] (set! (index (.captured f) k) (cast u8 (& (asks b k) 1)))))
     (for [i (range 0 (+ size 1))] (set! (index (.heights f) i) (: -1 i32)))
     (set! (index (.heights f) 0) (: 0 i32))
@@ -146,6 +155,8 @@
   (free-memory (.written f))
   (free-memory (p/cast (ptr u8) (.sites f)))
   (free! (field f pins))
+  (for [c (.chains f)] (free-memory (p/cast (ptr u8) c)))
+  (free! (field f chains))
   (free-memory (p/cast (ptr u8) f)))
 
 ;;; ---- counts ------------------------------------------------------------------------------------
@@ -165,20 +176,37 @@
     found))
 (defn kinds [(s (ptr Site))] (-> i64)
   (let [(mut n) 0] (while (and (< n KINDS) (!= (load (index (field s shapes) n)) (: 0 u64))) (set! n (+ n 1))) n))
-;;; An object of `shape` had the property at `place`, or `holder` had it for that. The compiler's thread
+;;; An object of `shape` had the property at `place`, as `chain` and `after` say. The compiler's thread
 ;;; reads this: a shape is there once all about it is.
-(defn note-shape! [(f (ptr Fn)) (s (ptr Site)) (shape u64) (place i64) (holder u64)] (-> void)
-  (when (not (known-shape? s shape))
-    (let [n (kinds s)]
-      (if (= n KINDS)
-          (set! (.many s) 1)
-          (do (pin! f shape SHAPE)
-              (set! (index (field s places) n) place)
-              (set! (index (field s holders) n) holder)
-              (when (!= holder 0)
-                (let [has (pointer-of holder (known O-SHAPE))]
-                  (pin! f has SHAPE)
-                  (pin! f holder OBJECT)
-                  (set! (index (field s holder-shapes) n) has)))
-              (atomic/store (p/cast (ptr i64) (index (field s shapes) n)) (p/cast i64 shape))
-              (do))))))
+(defn note-shape! [(f (ptr Fn)) (s (ptr Site)) (shape u64) (place i64) (chain (ptr Chain)) (after u64)] (-> void)
+  (let [n (kinds s)]
+    (if (= n KINDS)
+        (set! (.many s) 1)
+        (do (pin! f shape SHAPE)
+            (pin! f after SHAPE)
+            (when (!= (p/cast i64 chain) 0)
+              (for [i (range 0 (.length chain))]
+                (pin! f (load (index (field chain objects) i)) OBJECT)
+                (pin! f (load (index (field chain shapes) i)) SHAPE)))
+            (set! (index (field s places) n) place)
+            (set! (index (field s chains) n) (p/cast u64 chain))
+            (set! (index (field s afters) n) after)
+            (atomic/store (p/cast (ptr i64) (index (field s shapes) n)) (p/cast i64 shape))
+            (do)))))
+
+;;; From what an object of `shape` inherits up to what has `atom`, or if none has all of it; none if that
+;;; may change unnoticed or is long.
+(defn chain-to! [(f (ptr Fn)) (shape u64) (atom i64)] (-> (ptr Chain))
+  (let [c (zeros [Chain] 1) (mut at) (pointer-of shape (known SHAPE-PROTO)) (mut good) true]
+    (while (and good (!= at 0))
+      (let [n (.length c) has (pointer-of at (known O-SHAPE))]
+        (if (or (= n LINKS) (not (shared? has)))
+            (set! good false)
+            (do (set! (index (field c objects) n) at)
+                (set! (index (field c shapes) n) has)
+                (set! (.length c) (+ n 1))
+                (set! at (if (>= (place-of has atom) 0) (: 0 u64) (pointer-of has (known SHAPE-PROTO))))))))
+    (if good
+        (do (push! (field f chains) c) c)
+        (do (free-memory (p/cast (ptr u8) c)) (p/cast (ptr Chain) 0)))))
+(defn last-shape [(c (ptr Chain))] (-> u64) (if (= (.length c) 0) (: 0 u64) (load (index (field c shapes) (- (.length c) 1)))))

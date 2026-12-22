@@ -76,6 +76,16 @@
 (const RT-FRAME 58)
 (const COPY-ARGS 59)
 (const SHAPE-SIZE 60)
+(const O-OPEN 61)
+(const OPEN-BIT 62)
+(const CLASS-OBJECT 63)
+(const ATOM-NAN 64)
+(const ATOM-INFINITY 65)
+(const SF-OWNER 66)
+(const SF-CAPTURES 67)
+(const SF-ARGS 68)
+(const SF-VARS 69)
+(const RT-LIMIT 70)
 (defn known :inline (Always) [(k i64)] (-> i64) (load (index (.layout (get tables)) k)))
 
 ;;; In the order of js_jit_functions.
@@ -121,9 +131,11 @@
 (const F-INVOKE-NEW 39)
 (const F-TRUTH 40)
 (const F-RESUME 41)
-(const FUNCTIONS 42)
+(const F-CREATE 42)
+(const F-EXTEND 43)
+(const FUNCTIONS 44)
 (defn function-name [(k i64)] (-> String)
-  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume"] (slice String))] (get names k)))
+  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend"] (slice String))] (get names k)))
 (defn function-at [(k i64)] (-> u64) (load (index (.functions (get tables)) k)))
 
 ;;; The kinds of values. One that is counted has a kind below 0.
@@ -179,11 +191,11 @@
                 :else (signed (u32-at code at) 32)))))
 (defn goes-on? [(o i64)] (-> bool)
   (not (or (or (= o op/GOTO) (or (= o op/GOTO8) (= o op/GOTO16)))
-           (or (or (= o op/RETURN) (or (= o op/RETURN-UNDEF) (= o op/RET)))
+           (or (or (= o op/RETURN) (or (= o op/RETURN-UNDEF) (or (= o op/RETURN-ASYNC) (= o op/RET))))
                (or (or (= o op/TAIL-CALL) (= o op/TAIL-CALL-METHOD)) (or (= o op/THROW) (= o op/THROW-ERROR)))))))
-;;; These name variables or go on in ways that are not looked into.
+;;; These name variables in ways that are not looked into.
 (defn strange? [(o i64)] (-> bool)
-  (or (= o op/EVAL) (or (= o op/APPLY-EVAL) (or (and (>= o op/WITH-GET-VAR) (<= o op/WITH-GET-REF-UNDEF)) (and (>= o op/INITIAL-YIELD) (<= o op/AWAIT))))))
+  (or (= o op/EVAL) (or (= o op/APPLY-EVAL) (and (>= o op/WITH-GET-VAR) (<= o op/WITH-GET-REF-UNDEF)))))
 
 ;;; An instruction that has its variable, constant or number in its own name, as the one that has it
 ;;; after it: which that is, and the number.
