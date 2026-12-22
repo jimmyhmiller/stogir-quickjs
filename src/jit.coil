@@ -1,0 +1,176 @@
+;;; The compiler for QuickJS's hot functions, as quickjs.c calls it (quickjs-jit.h).
+;;;
+;;; The interpreter's own frame is where a function's values are whenever it goes from one way of
+;;; running to another, so that every place of a function can be entered with nothing but the state.
+;;;
+;;; To look into it: QJS_JIT_USES says how much use a function is compiled for and QJS_JIT_BETTER how
+;;; much is worth better code; with QJS_JIT_WAIT that is made while the program waits, QJS_JIT_SHOW
+;;; writes what is compiled, QJS_NO_JIT leaves all of it to the interpreter.
+(module js.jit)
+(import "coil.alloc" :use [malloc-allocator box! destroy])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.cc" :as cc)
+(import "coil.primitive" :as p)
+(import "coil.string" :as str)
+(import "native.cir" :as cir)
+(import "native.cir-ops" :as cop)
+(import "native-backend.dump" :as dump)
+(import "native-backend.jit.code" :as code)
+(import "native-backend.jit.tier" :as tier)
+(import "js.quickjs" :use *)
+(import "js.functions" :use *)
+(import "js.build" :use *)
+(import "js.first" :as first)
+
+(extern getenv :cc (cc/NativeCc::C) [(ptr i8)] (-> (ptr i8)))
+
+;;; Of one runtime of QuickJS.
+(defstruct Jit [(rt u64) (tiers (ptr tier/Tiers)) (symbols (array u32 FUNCTIONS)) (own Own) (shown bool)])
+
+(defn set? [(name (ptr i8))] (-> bool) (!= (p/cast i64 (getenv name)) 0))
+(defn number-from [(name (ptr i8)) (otherwise i64)] (-> i64)
+  (if (set? name)
+      (match (parse-int (str/from-cstr (getenv name))) (Some [n] n) (None [] (panic "a number was expected of QJS_JIT_BETTER")))
+      otherwise))
+(defn code-address [(f (ptr i8))] (-> u64) (p/cast u64 f))
+
+;;; ---- what compiled code calls ------------------------------------------------------------------
+(defn place-from [(pc i64)] (-> i64) (if (= pc 0) tier/START pc))
+(defn used :cc (cc/NativeCc::C) [(t (ptr tier/Tiers)) (f (ptr tier/Function)) (pc i64)] (-> u64) (tier/used! t f (place-from pc)))
+
+;;; Where an object of the shape that `o` has now finds `atom`, if that is a plain value of its own or
+;;; of what it inherits from at once.
+(defn note-property! [(f (ptr Fn)) (s (ptr Site)) (o u64) (atom i64) (inherited bool)] (-> void)
+  (let [shape (pointer-of o (known O-SHAPE))]
+    (when (not (known-shape? s shape))
+      (let [at (place-of shape atom)]
+        (if (>= at 0)
+            (if (= (& (flags-of shape at) FLAG-KIND) 0) (note-shape! f s shape at 0) (set! (.many s) 1))
+            (let [holder (pointer-of shape (known SHAPE-PROTO))
+                  has (if (= holder 0) -1 (place-of (pointer-of holder (known O-SHAPE)) atom))]
+              (if (and inherited (and (>= has 0) (= (& (flags-of (pointer-of holder (known O-SHAPE)) has) FLAG-KIND) 0)))
+                  (note-shape! f s shape has holder)
+                  (set! (.many s) 1))))))))
+(defn object-at [(sp u64) (down i64)] (-> u64)
+  (if (= (half-of sp (- 8 (* 16 (+ down 1)))) OBJECT) (pointer-of sp (- 0 (* 16 (+ down 1)))) (: 0 u64)))
+
+(defn get-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (keep i64) (f (ptr Fn))] (-> i64)
+  (let [o (object-at sp 0) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at (if (= keep 1) F-GET-FIELD2 F-GET-FIELD))))]
+    (if (= o 0) (store! (index (field s seen) OTHER) (: 1 u8)) (note-property! f s o atom true))
+    (cast i64 (go st sp atom))))
+(defn put-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
+  (let [o (object-at sp 1) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at F-PUT-FIELD)))]
+    (if (= o 0)
+        (store! (index (field s seen) OTHER) (: 1 u8))
+        ; Only what is there and may be written: the length of an array does more.
+        (let [shape (pointer-of o (known O-SHAPE)) at (place-of shape atom)]
+          (when (and (>= at 0) (= (& (flags-of shape at) (| FLAG-KIND (| FLAG-WRITABLE FLAG-LENGTH))) FLAG-WRITABLE))
+            (note-shape! f s shape at 0))))
+    (cast i64 (go st sp atom))))
+
+(defn note-callee! [(f (ptr Fn)) (s (ptr Site)) (o u64)] (-> void)
+  (let [b (if (and (!= o 0) (= (short-of o (known O-CLASS)) (known CLASS-FUNCTION))) (pointer-of o (known O-BYTECODE)) (: 0 u64))]
+    (cond (= b 0) (set! (.many s) 1)
+          (= (.callee s) 0) (do (when (!= b (.b f)) (pin! f b BYTECODE)) (set! (.callee s) b))
+          (!= (.callee s) b) (set! (.many s) 1)
+          :else (do))))
+(defn call-by [(which i64) (down i64) (st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
+  (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at which)))]
+    (note-callee! f s (object-at sp (+ n down)))
+    (cast i64 (go st sp n))))
+(defn call :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CALL 0 st sp n s f))
+(defn call-method :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CALL-METHOD 0 st sp n s f))
+(defn construct :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CONSTRUCT 1 st sp n s f))
+
+;;; ---- compiling -------------------------------------------------------------------------------------
+(defn compile-to! :cc (cc/NativeCc::C) [(client u64) (me (ptr tier/Function)) (place i64) (level i64) (m (ptr code/Maker)) (v (ptr tier/Version))] (-> bool)
+  ; There is no better code yet: that is said by making none.
+  (if (= level tier/BETTER)
+      false
+      (let [j (p/cast (ptr Jit) client)
+            (mut func) (cir/Func::new)
+            f (p/cast (ptr cir/Func) (mut func))
+            (mut build) (zeroed Build)
+            b (p/cast (ptr Build) (mut build))]
+        (cir/reset! f "function")
+        (set! (.f b) f)
+        (set! (.fn b) (p/cast (ptr Fn) (.data me)))
+        (set! (.version b) v)
+        (set! (.symbols b) (index (field j symbols) 0))
+        (set! (.own b) (.own j))
+        (set! (.tiers b) (p/cast i64 (.tiers j)))
+        (set! (.blocks b) (ArrayList::new [u32] (malloc-allocator)))
+        (at! b (block! b))
+        (set! (.st b) (cir/arg! f cop/T-I64 false))
+        (set! (.ctx b) (load! b (.st b) (known ST-CTX)))
+        (set! (.sf b) (load! b (.st b) (known ST-SF)))
+        (set! (.stack b) (load! b (.st b) (known ST-STACK)))
+        (set! (.vars b) (load! b (.st b) (known ST-VARS)))
+        (set! (.args b) (load! b (.st b) (known ST-ARGS)))
+        (set! (.refs b) (load! b (.st b) (known ST-REFS)))
+        (first/build! b (if (= place tier/START) 0 place))
+        (cir/finish! f)
+        (when (.shown j) (do (print "---- first, at {}\n" place) (dump/cir f)))
+        (set! (.made v) (code/make! m f level))
+        (cir/func-free! f)
+        (free! (field b blocks))
+        true)))
+
+;;; ---- what quickjs.c calls ----------------------------------------------------------------------------
+(defn start :cc (cc/NativeCc::C) [(rt u64) (given (ptr Tables))] (-> (ptr Jit))
+  (set tables (load given))
+  (let [j (box! (malloc-allocator) Jit (zeroed Jit))
+        t (tier/tiers (p/cast u64 j) (fnptr-of compile-to!) (number-from c"QJS_JIT_BETTER" 1000) (not (set? c"QJS_JIT_WAIT")))]
+    (set! (.rt j) rt)
+    (set! (.tiers j) t)
+    (set! (.shown j) (set? c"QJS_JIT_SHOW"))
+    (for [k (range 0 FUNCTIONS)] (set! (index (field j symbols) k) (tier/name! t (function-name k) (function-at k))))
+    (set! (.own j)
+          (Own :used (tier/name! t "used" (code-address (p/cast (ptr i8) (fnptr-of used))))
+               :get-field (tier/name! t "get-field" (code-address (p/cast (ptr i8) (fnptr-of get-field))))
+               :put-field (tier/name! t "put-field" (code-address (p/cast (ptr i8) (fnptr-of put-field))))
+               :call (tier/name! t "call" (code-address (p/cast (ptr i8) (fnptr-of call))))
+               :call-method (tier/name! t "call-method" (code-address (p/cast (ptr i8) (fnptr-of call-method))))
+               :construct (tier/name! t "construct" (code-address (p/cast (ptr i8) (fnptr-of construct))))))
+    j))
+(defn stop :cc (cc/NativeCc::C) [(j (ptr Jit))] (-> void)
+  (tier/free-tiers! (.tiers j))
+  (destroy [Jit] (malloc-allocator) j))
+
+(defn function :cc (cc/NativeCc::C) [(j (ptr Jit)) (b u64)] (-> (ptr Fn))
+  (let [f (describe b)]
+    (when (!= (p/cast i64 f) 0) (set! (.tiered f) (tier/function! (.tiers j) (p/cast u64 f))))
+    f))
+(defn free-function :cc (cc/NativeCc::C) [(j (ptr Jit)) (f (ptr Fn))] (-> void)
+  (tier/free-function! (.tiers j) (.tiered f))
+  (for [x (.pins f)]
+    (if (= (.kind x) SHAPE)
+        (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64] void) (p/cast (ptr i8) (function-at F-FREE-SHAPE)))] (go (.rt j) (.what x)))
+        (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] void) (p/cast (ptr i8) (function-at F-FREE-VALUE)))
+              n (- (load (count-of (.what x))) (: 1 i32))]
+          (store! (count-of (.what x)) n)
+          (when (<= n (: 0 i32)) (go (.rt j) (.what x) (.kind x))))))
+  (free-description! f))
+;;; What is counted for the function, for the collector of cycles.
+(defn mark :cc (cc/NativeCc::C) [(_ u64) (f (ptr Fn)) (rt u64) (each (fnptr (cc/NativeCc::C) [u64 u64] void))] (-> void)
+  (for [x (.pins f)] (each rt (.what x))))
+
+(defn code-at! [(t (ptr tier/Tiers)) (me (ptr tier/Function)) (place i64)] (-> u64)
+  (tier/lock! t)
+  (let [better (tier/at-place (.better me) place)
+        at (.at (.made (if (tier/none? better) (tier/first! t me place) better)))]
+    (tier/unlock! t)
+    at))
+(defn run :cc (cc/NativeCc::C) [(j (ptr Jit)) (f (ptr Fn)) (st u64)] (-> i32)
+  (let [t (.tiers j) me (.tiered f) (mut how) AGAIN]
+    (while (= how AGAIN)
+      (let [place (place-from (- (word-of st (known ST-PC)) (p/cast i64 (.code f))))
+            at (cond (!= place tier/START) (code-at! t me place)
+                     (= (.entry me) 0) (tier/ready! t me)
+                     :else (.entry me))
+            go (p/cast (fnptr (cc/NativeCc::C) [u64] i64) (p/cast (ptr i8) at))]
+        (set! how (go st))))
+    (cast i32 how)))
+
+(export-c [start :as "stogir_js_start"] [stop :as "stogir_js_stop"] [function :as "stogir_js_function"]
+          [free-function :as "stogir_js_free_function"] [mark :as "stogir_js_mark"] [run :as "stogir_js_run"])

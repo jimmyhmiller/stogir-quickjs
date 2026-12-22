@@ -1,0 +1,739 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1ae07cb..ee6f7ba 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -329,6 +329,11 @@ target_include_directories(qjs PUBLIC
+     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+ )
+ target_link_libraries(qjs PUBLIC ${qjs_libs})
++set(QJS_JIT "" CACHE FILEPATH "Library of a compiler for hot functions (quickjs-jit.h)")
++if(QJS_JIT)
++    target_compile_definitions(qjs PRIVATE QJS_JIT)
++    target_link_libraries(qjs PUBLIC ${QJS_JIT})
++endif()
+ if(QJS_FREERTOS)
+     if(NOT TARGET freertos_kernel)
+         message(FATAL_ERROR "QJS_FREERTOS: add FreeRTOS before QuickJS")
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+new file mode 100644
+index 0000000..c93457f
+--- /dev/null
++++ b/quickjs-jit.h
+@@ -0,0 +1,433 @@
++/*
++ * What a compiler outside of quickjs.c needs of it (QJS_JIT). Included at the
++ * end of quickjs.c, as nearly all of it is private to that file.
++ *
++ * The interpreter counts how often a function is entered or jumps back. From
++ * rt->jit_uses on it asks js_jit_run whether to go on in compiled code, which
++ * works in the interpreter's own frame. That says what came of it: the
++ * function is done, has thrown, or goes on in the interpreter at st->pc.
++ *
++ * The functions here do what one instruction does, with 'sp' as it was before
++ * it: they return < 0 if it threw, and then the operands are as the
++ * interpreter would have left them.
++ */
++static int js_jit_call(JSJitState *st, JSValue *sp, int argc)
++{
++    JSContext *ctx = st->ctx;
++    JSValue *argv = sp - argc, ret;
++    int i;
++    ret = JS_CallInternal(ctx, argv[-1], JS_UNDEFINED, JS_UNDEFINED, argc, vc(argv), 0);
++    if (unlikely(JS_IsException(ret)))
++        return -1;
++    for (i = -1; i < argc; i++)
++        JS_FreeValue(ctx, argv[i]);
++    argv[-1] = ret;
++    return 0;
++}
++
++static int js_jit_call_method(JSJitState *st, JSValue *sp, int argc)
++{
++    JSContext *ctx = st->ctx;
++    JSValue *argv = sp - argc, ret;
++    int i;
++    ret = JS_CallInternal(ctx, argv[-1], argv[-2], JS_UNDEFINED, argc, vc(argv), 0);
++    if (unlikely(JS_IsException(ret)))
++        return -1;
++    for (i = -2; i < argc; i++)
++        JS_FreeValue(ctx, argv[i]);
++    argv[-2] = ret;
++    return 0;
++}
++
++static int js_jit_construct(JSJitState *st, JSValue *sp, int argc)
++{
++    JSContext *ctx = st->ctx;
++    JSValue *argv = sp - argc, ret;
++    int i;
++    ret = JS_CallConstructorInternal(ctx, argv[-2], argv[-1], argc, vc(argv), 0);
++    if (unlikely(JS_IsException(ret)))
++        return -1;
++    for (i = -2; i < argc; i++)
++        JS_FreeValue(ctx, argv[i]);
++    argv[-2] = ret;
++    return 0;
++}
++
++static int js_jit_array_from(JSJitState *st, JSValue *sp, int argc)
++{
++    /* the elements are gone, whether it threw or not */
++    JSValue ret = JS_NewArrayFrom(st->ctx, argc, sp - argc);
++    int i;
++    if (unlikely(JS_IsException(ret))) {
++        for (i = 1; i <= argc; i++)
++            sp[-i] = JS_UNDEFINED;
++        return -1;
++    }
++    sp[-argc] = ret;
++    return 0;
++}
++
++static int js_jit_get_field(JSJitState *st, JSValue *sp, JSAtom atom)
++{
++    JSValue val = JS_GetPropertyInternal(st->ctx, sp[-1], atom, sp[-1], false);
++    if (unlikely(JS_IsException(val)))
++        return -1;
++    JS_FreeValue(st->ctx, sp[-1]);
++    sp[-1] = val;
++    return 0;
++}
++
++static int js_jit_get_field2(JSJitState *st, JSValue *sp, JSAtom atom)
++{
++    JSValue val = JS_GetPropertyInternal(st->ctx, sp[-1], atom, sp[-1], false);
++    if (unlikely(JS_IsException(val)))
++        return -1;
++    sp[0] = val;
++    return 0;
++}
++
++static int js_jit_put_field(JSJitState *st, JSValue *sp, JSAtom atom)
++{
++    JSValue obj = sp[-2];
++    int ret = JS_SetPropertyInternal2(st->ctx, obj, atom, sp[-1], obj, JS_PROP_THROW_STRICT);
++    sp[-1] = JS_UNDEFINED;
++    sp[-2] = JS_UNDEFINED;
++    JS_FreeValue(st->ctx, obj);
++    return ret;
++}
++
++static int js_jit_define_field(JSJitState *st, JSValue *sp, JSAtom atom)
++{
++    int ret = JS_DefinePropertyValue(st->ctx, sp[-2], atom, sp[-1], JS_PROP_C_W_E | JS_PROP_THROW);
++    sp[-1] = JS_UNDEFINED;
++    return ret;
++}
++
++static int js_jit_get_el(JSJitState *st, JSValue *sp)
++{
++    JSContext *ctx = st->ctx;
++    JSValue val, obj = sp[-2];
++    if (!(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT &&
++          js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(obj), JS_VALUE_GET_INT(sp[-1]), &val)))
++        val = JS_GetPropertyValue(ctx, obj, sp[-1]);
++    sp[-1] = JS_UNDEFINED;
++    if (unlikely(JS_IsException(val)))
++        return -1;
++    sp[-2] = val;
++    JS_FreeValue(ctx, obj);
++    return 0;
++}
++
++static int js_jit_get_el2(JSJitState *st, JSValue *sp)
++{
++    JSContext *ctx = st->ctx;
++    JSValue val;
++    if (!(JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT &&
++          js_get_fast_array_element(ctx, JS_VALUE_GET_OBJ(sp[-2]), JS_VALUE_GET_INT(sp[-1]), &val)))
++        val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
++    if (unlikely(JS_IsException(val))) {
++        sp[-1] = JS_UNDEFINED;
++        return -1;
++    }
++    sp[-1] = val;
++    return 0;
++}
++
++static int js_jit_put_el(JSJitState *st, JSValue *sp)
++{
++    JSValue obj = sp[-3];
++    int ret = JS_SetPropertyValue(st->ctx, obj, sp[-2], sp[-1], JS_PROP_THROW_STRICT);
++    sp[-1] = sp[-2] = sp[-3] = JS_UNDEFINED;
++    JS_FreeValue(st->ctx, obj);
++    return ret;
++}
++
++static int js_jit_get_var(JSJitState *st, JSValue *sp, JSAtom atom, int throw)
++{
++    JSValue val = JS_GetGlobalVar(st->ctx, atom, throw);
++    if (unlikely(JS_IsException(val)))
++        return -1;
++    sp[0] = val;
++    return 0;
++}
++
++static int js_jit_put_var(JSJitState *st, JSValue *sp, JSAtom atom, int flag)
++{
++    int ret = JS_SetGlobalVar(st->ctx, atom, sp[-1], flag);
++    sp[-1] = JS_UNDEFINED;
++    return ret;
++}
++
++/* Where the value of a global variable is, or NULL if it is not simply there:
++   with writes from 'writing' on. 'lexical' says whether it is a let, const or
++   class, which may not have its value yet. */
++static JSValue *js_jit_global(JSContext *ctx, JSAtom atom, JSObject **holder)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    JSObject *p = JS_VALUE_GET_OBJ(ctx->global_var_obj);
++    prs = find_own_property(&pr, p, atom);
++    if (!prs) {
++        p = JS_VALUE_GET_OBJ(ctx->global_obj);
++        prs = find_own_property(&pr, p, atom);
++    }
++    if (!prs)
++        return NULL;
++    *holder = p;
++    switch (prs->flags & JS_PROP_TMASK) {
++    case JS_PROP_NORMAL:
++        return &pr->u.value;
++    case JS_PROP_VARREF:
++        return pr->u.var_ref->pvalue;
++    }
++    return NULL;
++}
++
++static int js_jit_closure(JSJitState *st, JSValue *sp, uint32_t idx)
++{
++    sp[0] = js_closure(st->ctx, js_dup(st->b->cpool[idx]), st->var_refs, st->sf);
++    return JS_IsException(sp[0]) ? -1 : 0;
++}
++
++static int js_jit_object(JSJitState *st, JSValue *sp)
++{
++    sp[0] = JS_NewObject(st->ctx);
++    return JS_IsException(sp[0]) ? -1 : 0;
++}
++
++static int js_jit_atom_value(JSJitState *st, JSValue *sp, JSAtom atom)
++{
++    sp[0] = JS_AtomToValue(st->ctx, atom);
++    return 0;
++}
++
++static int js_jit_empty_string(JSJitState *st, JSValue *sp)
++{
++    sp[0] = js_empty_string(st->ctx->rt);
++    return 0;
++}
++
++static int js_jit_push_this(JSJitState *st, JSValue *sp)
++{
++    JSContext *ctx = st->ctx;
++    int tag = JS_VALUE_GET_TAG(st->this_obj);
++    if (st->b->is_strict_mode || tag == JS_TAG_OBJECT)
++        sp[0] = js_dup(st->this_obj);
++    else if (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED)
++        sp[0] = js_dup(ctx->global_obj);
++    else
++        sp[0] = JS_ToObject(ctx, st->this_obj);
++    return JS_IsException(sp[0]) ? -1 : 0;
++}
++
++static int js_jit_special_object(JSJitState *st, JSValue *sp, int which)
++{
++    JSContext *ctx = st->ctx;
++    switch (which) {
++    case OP_SPECIAL_OBJECT_ARGUMENTS:
++        sp[0] = js_build_arguments(ctx, st->argc, st->argv);
++        break;
++    case OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS:
++        sp[0] = js_build_mapped_arguments(ctx, st->argc, st->argv, st->sf,
++                                          min_int(st->argc, st->b->arg_count));
++        break;
++    case OP_SPECIAL_OBJECT_THIS_FUNC:
++        sp[0] = js_dup(st->sf->cur_func);
++        break;
++    case OP_SPECIAL_OBJECT_NEW_TARGET:
++        sp[0] = js_dup(st->new_target);
++        break;
++    case OP_SPECIAL_OBJECT_HOME_OBJECT:
++        if (st->func->u.func.home_object)
++            sp[0] = js_dup(JS_MKPTR(JS_TAG_OBJECT, st->func->u.func.home_object));
++        else
++            sp[0] = JS_UNDEFINED;
++        break;
++    default:
++        abort(); /* the compiler leaves the others to the interpreter */
++    }
++    return JS_IsException(sp[0]) ? -1 : 0;
++}
++
++static int js_jit_rest(JSJitState *st, JSValue *sp, int first)
++{
++    int i = min_int(first, st->argc), n = st->argc - i;
++    sp[0] = js_create_array(st->ctx, n, n ? &st->argv[i] : NULL);
++    return JS_IsException(sp[0]) ? -1 : 0;
++}
++
++static int js_jit_typeof(JSJitState *st, JSValue *sp)
++{
++    JSContext *ctx = st->ctx;
++    JSValue op1 = sp[-1];
++    JSAtom atom = js_operator_typeof(ctx, op1);
++    sp[-1] = JS_AtomToString(ctx, atom);
++    JS_FreeValue(ctx, op1);
++    return 0;
++}
++
++/* Returns the truth of sp[-1], which is gone then. */
++static int js_jit_to_bool(JSJitState *st, JSValue *sp)
++{
++    int ret = JS_ToBoolFree(st->ctx, sp[-1]);
++    sp[-1] = JS_UNDEFINED;
++    return ret;
++}
++
++static int js_jit_get_super(JSJitState *st, JSValue *sp)
++{
++    JSValue proto = JS_GetPrototype(st->ctx, sp[-1]);
++    if (JS_IsException(proto))
++        return -1;
++    JS_FreeValue(st->ctx, sp[-1]);
++    sp[-1] = proto;
++    return 0;
++}
++
++static int js_jit_add_loc(JSJitState *st, JSValue *sp, int idx)
++{
++    JSContext *ctx = st->ctx;
++    JSValue *pv = &st->var_buf[idx], ops[2];
++    ops[0] = js_dup(*pv);
++    ops[1] = sp[-1];
++    sp[-1] = JS_UNDEFINED;
++    if (JS_VALUE_GET_TAG(ops[0]) == JS_TAG_STRING) {
++        ops[1] = JS_ToPrimitiveFree(ctx, ops[1], HINT_NONE);
++        if (JS_IsException(ops[1])) {
++            JS_FreeValue(ctx, ops[0]);
++            return -1;
++        }
++        /* it may be added to in place if nothing else has it */
++        JS_FreeValue(ctx, ops[0]);
++        ops[0] = JS_ConcatString(ctx, js_dup(*pv), ops[1]);
++        if (JS_IsException(ops[0]))
++            return -1;
++    } else if (js_add_slow(ctx, ops + 2)) {
++        return -1;
++    }
++    set_value(ctx, pv, ops[0]);
++    return 0;
++}
++
++static int js_jit_inc_loc(JSJitState *st, JSValue *sp, int idx, int op)
++{
++    JSContext *ctx = st->ctx;
++    JSValue op1 = js_dup(st->var_buf[idx]);
++    if (js_unary_arith_slow(ctx, &op1 + 1, op))
++        return -1;
++    set_value(ctx, &st->var_buf[idx], op1);
++    return 0;
++}
++
++static int js_jit_binary(JSJitState *st, JSValue *sp, int op)
++{
++    return js_binary_arith_slow(st->ctx, sp, op);
++}
++static int js_jit_add(JSJitState *st, JSValue *sp) { return js_add_slow(st->ctx, sp); }
++static int js_jit_logic(JSJitState *st, JSValue *sp, int op)
++{
++    if (op == OP_shr)
++        return js_shr_slow(st->ctx, sp);
++    return js_binary_logic_slow(st->ctx, sp, op);
++}
++static int js_jit_unary(JSJitState *st, JSValue *sp, int op)
++{
++    if (op == OP_not)
++        return js_not_slow(st->ctx, sp);
++    if (op == OP_post_inc || op == OP_post_dec)
++        return js_post_inc_slow(st->ctx, sp, op);
++    return js_unary_arith_slow(st->ctx, sp, op);
++}
++static int js_jit_compare(JSJitState *st, JSValue *sp, int op)
++{
++    switch (op) {
++    case OP_eq: return js_eq_slow(st->ctx, sp, 0);
++    case OP_neq: return js_eq_slow(st->ctx, sp, 1);
++    case OP_strict_eq: return js_strict_eq_slow(st->ctx, sp, 0);
++    case OP_strict_neq: return js_strict_eq_slow(st->ctx, sp, 1);
++    case OP_in: return js_operator_in(st->ctx, sp);
++    case OP_instanceof: return js_operator_instanceof(st->ctx, sp);
++    default: return js_relational_slow(st->ctx, sp, op);
++    }
++}
++static int js_jit_iterate(JSJitState *st, JSValue *sp, int op, int depth)
++{
++    switch (op) {
++    case OP_for_in_start: return js_for_in_start(st->ctx, sp);
++    case OP_for_in_next: return js_for_in_next(st->ctx, sp);
++    case OP_for_of_start: return js_for_of_start(st->ctx, sp, false);
++    default: return js_for_of_next(st->ctx, sp, -3 - depth);
++    }
++}
++static void js_jit_close_loc(JSJitState *st, JSValue *sp, int idx)
++{
++    close_lexical_var(st->ctx, st->b, st->sf, idx);
++}
++static int js_jit_poll(JSJitState *st) { return __js_poll_interrupts(st->ctx); }
++static void js_jit_free_value(JSRuntime *rt, void *p, int64_t tag) { js_free_value_rt(rt, JS_MKPTR(tag, p)); }
++static void js_jit_free_shape(JSRuntime *rt, JSShape *sh) { js_free_shape(rt, sh); }
++static double js_jit_pow(double a, double b) { return js_math_pow(a, b); }
++
++/* In the order of the names in src/quickjs.coil. */
++static void *const js_jit_functions[] = {
++    js_jit_call, js_jit_call_method, js_jit_construct, js_jit_array_from,
++    js_jit_get_field, js_jit_get_field2, js_jit_put_field, js_jit_define_field,
++    js_jit_get_el, js_jit_get_el2, js_jit_put_el, js_jit_get_var, js_jit_put_var,
++    js_jit_closure, js_jit_object, js_jit_atom_value, js_jit_empty_string,
++    js_jit_push_this, js_jit_special_object, js_jit_rest, js_jit_typeof,
++    js_jit_to_bool, js_jit_get_super, js_jit_add_loc, js_jit_inc_loc,
++    js_jit_binary, js_jit_add, js_jit_logic, js_jit_unary, js_jit_compare,
++    js_jit_iterate, js_jit_close_loc, js_jit_poll, js_jit_free_value,
++    js_jit_free_shape, js_jit_global, js_jit_pow, fmod,
++};
++
++#define AT(type, field) offsetof(type, field)
++static const int64_t js_jit_layout[] = {
++    AT(JSJitState, ctx), AT(JSJitState, sf), AT(JSJitState, b), AT(JSJitState, sp), AT(JSJitState, pc),
++    AT(JSJitState, arg_buf), AT(JSJitState, var_buf), AT(JSJitState, stack_buf), AT(JSJitState, var_refs),
++    AT(JSJitState, func), AT(JSJitState, argv), AT(JSJitState, argc), AT(JSJitState, this_obj),
++    AT(JSJitState, new_target), AT(JSJitState, ret),
++    AT(JSStackFrame, cur_pc),
++    AT(JSContext, rt), AT(JSContext, interrupt_counter), AT(JSContext, global_obj),
++    AT(JSFunctionBytecode, byte_code_buf), AT(JSFunctionBytecode, byte_code_len), AT(JSFunctionBytecode, vardefs),
++    AT(JSFunctionBytecode, arg_count), AT(JSFunctionBytecode, var_count), AT(JSFunctionBytecode, stack_size),
++    AT(JSFunctionBytecode, cpool), AT(JSFunctionBytecode, func_name), AT(JSFunctionBytecode, jit),
++    AT(JSVarRef, pvalue),
++    AT(JSObject, class_id), AT(JSObject, shape), AT(JSObject, prop),
++    AT(JSObject, u.func.function_bytecode), AT(JSObject, u.func.var_refs),
++    AT(JSObject, u.array.u.values), AT(JSObject, u.array.count),
++    AT(JSShape, proto), AT(JSShape, prop_count), AT(JSShape, prop_hash_mask), AT(JSShape, hash_table),
++    sizeof(JSVarDef), sizeof(JSProperty),
++    /* where the count of whatever is counted is, from what a value has */
++    (int64_t)AT(JSMallocBlockHeader, ref_count) - (int64_t)AT(JSMallocBlockHeader, user_data),
++    JS_CLASS_ARRAY, JS_CLASS_BYTECODE_FUNCTION, JS_ATOM_length,
++    sizeof(JSOpCode), offsetof(JSOpCode, size), OP_TEMP_START, OP_TEMP_END - OP_TEMP_START,
++};
++#undef AT
++
++/* Whether variable 'idx' (arguments first) may be captured by a closure. */
++static int js_jit_captured(JSFunctionBytecode *b, int idx) { return b->vardefs[idx].is_captured; }
++
++static void js_jit_start(JSRuntime *rt)
++{
++    JSJitTables t = { js_jit_functions, js_jit_layout, opcode_info, js_jit_captured };
++    const char *uses = getenv("QJS_JIT_USES");
++    if (getenv("QJS_NO_JIT"))
++        return;
++    rt->jit = stogir_js_start(rt, &t);
++    rt->jit_uses = uses ? atoi(uses) : 100;
++}
++
++static int js_jit_enter(JSJitState *st)
++{
++    JSFunctionBytecode *b = st->b;
++    if (unlikely(!b->jit)) {
++        /* what a generator is in the middle of outlives the call */
++        if (b->func_kind != JS_FUNC_NORMAL || !(b->jit = stogir_js_function(st->ctx->rt->jit, b))) {
++            b->jit_uses = INT32_MIN; /* not for a long while */
++            return JS_JIT_INTERPRET;
++        }
++    }
++    b->jit_uses = st->ctx->rt->jit_uses;
++    return stogir_js_run(st->ctx->rt->jit, b->jit, st);
++}
+diff --git a/quickjs.c b/quickjs.c
+index 52292ce..48089cf 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -330,6 +330,25 @@ typedef struct JSClass {
+     const JSClassExoticMethods *exotic;
+ } JSClass;
+ 
++#ifdef QJS_JIT
++/* The compiler: quickjs-jit.h says what it is given and when it is asked. */
++struct JSJitState;
++struct JSFunctionBytecode;
++typedef struct JSJitTables {
++    void *const *functions;
++    const int64_t *layout;
++    const void *opcodes;
++    int (*captured)(struct JSFunctionBytecode *b, int idx);
++} JSJitTables;
++void *stogir_js_start(JSRuntime *rt, const JSJitTables *tables);
++void stogir_js_stop(void *jit);
++void *stogir_js_function(void *jit, struct JSFunctionBytecode *b);
++void stogir_js_free_function(void *jit, void *function);
++void stogir_js_mark(void *jit, void *function, JSRuntime *rt, void (*mark)(JSRuntime *rt, struct JSGCObjectHeader *gp));
++int stogir_js_run(void *jit, void *function, struct JSJitState *st);
++static void js_jit_start(JSRuntime *rt);
++#endif
++
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+@@ -435,6 +454,10 @@ struct JSRuntime {
+     void *user_opaque;
+     void *libc_opaque;
+     JSRuntimeFinalizerState *finalizers;
++#ifdef QJS_JIT
++    void *jit;    /* the compiler's own, or NULL if there is none */
++    int jit_uses; /* from how many uses on a function is compiled */
++#endif
+ };
+ 
+ typedef struct JSStackFrame {
+@@ -897,6 +920,10 @@ typedef struct JSFunctionBytecode {
+     int pc2line_len;
+     uint8_t *pc2line_buf;
+     char *source;
++#ifdef QJS_JIT
++    int jit_uses;
++    void *jit; /* the compiler's own, or NULL */
++#endif
+ } JSFunctionBytecode;
+ 
+ typedef struct JSBoundFunction {
+@@ -2458,6 +2485,10 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+ 
+     rt->current_exception = JS_UNINITIALIZED;
+ 
++#ifdef QJS_JIT
++    rt->jit_uses = INT32_MAX;
++    js_jit_start(rt);
++#endif
+     return rt;
+  fail:
+     JS_FreeRuntime(rt);
+@@ -2879,6 +2910,11 @@ void JS_FreeRuntime(JSRuntime *rt)
+ #endif
+ 
+     assert(list_empty(&rt->gc_obj_list));
++#ifdef QJS_JIT
++    if (rt->jit)
++        stogir_js_stop(rt->jit);
++    rt->jit = NULL;
++#endif
+ 
+     /* free the classes */
+     for(i = 0; i < rt->class_count; i++) {
+@@ -7668,6 +7704,10 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+             }
+             if (b->realm)
+                 mark_func(rt, &b->realm->header);
++#ifdef QJS_JIT
++            if (b->jit)
++                stogir_js_mark(rt->jit, b->jit, rt, mark_func);
++#endif
+         }
+         break;
+     case JS_GC_OBJ_TYPE_VAR_REF:
+@@ -18441,6 +18481,46 @@ static bool needs_backtrace(JSValue exc)
+ }
+ 
+ /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
++#ifdef QJS_JIT
++/* A call of a bytecode function, for compiled code (quickjs-jit.h). */
++typedef struct JSJitState {
++    JSContext *ctx;
++    JSStackFrame *sf;
++    JSFunctionBytecode *b;
++    JSValue *sp;
++    uint8_t *pc;
++    JSValue *arg_buf, *var_buf, *stack_buf;
++    JSVarRef **var_refs;
++    JSObject *func;
++    JSValueConst *argv;
++    int64_t argc;
++    JSValueConst this_obj, new_target;
++    JSValue ret;
++} JSJitState;
++enum { JS_JIT_INTERPRET, JS_JIT_DONE, JS_JIT_THROWN };
++static no_inline int js_jit_enter(JSJitState *st);
++
++#define JS_JIT_USED() do {                                                    \
++        if (unlikely(++b->jit_uses > rt->jit_uses)) {                         \
++            JSJitState st = { ctx, sf, b, sp, pc, arg_buf, var_buf, stack_buf,\
++                              var_refs, JS_VALUE_GET_OBJ(sf->cur_func),       \
++                              argv, argc, this_obj, new_target };             \
++            int how = js_jit_enter(&st);                                      \
++            pc = st.pc;                                                       \
++            sp = st.sp;                                                       \
++            if (how == JS_JIT_DONE) {                                         \
++                ret_val = st.ret;                                             \
++                goto done;                                                    \
++            }                                                                 \
++            if (how == JS_JIT_THROWN)                                         \
++                goto exception;                                               \
++        }                                                                     \
++    } while (0)
++#else
++#define JS_JIT_USED() do { } while (0)
++#endif
++#define JS_JIT_JUMPED(from) do { if (pc < (from)) JS_JIT_USED(); } while (0)
++
+ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                JSValueConst this_obj, JSValueConst new_target,
+                                int argc, JSValueConst *argv, int flags)
+@@ -18578,6 +18658,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+         print_func_name(b);
+ #endif
+ 
++    JS_JIT_USED();
++
+  restart:
+     for(;;) {
+         int call_argc;
+@@ -19559,23 +19641,36 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             BREAK;
+ 
+         CASE(OP_goto):
+-            pc += (int32_t)get_u32(pc);
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                uint8_t *from = pc;
++                pc += (int32_t)get_u32(pc);
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                JS_JIT_JUMPED(from);
++            }
+             BREAK;
+         CASE(OP_goto16):
+-            pc += (int16_t)get_u16(pc);
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                uint8_t *from = pc;
++                pc += (int16_t)get_u16(pc);
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                JS_JIT_JUMPED(from);
++            }
+             BREAK;
+         CASE(OP_goto8):
+-            pc += (int8_t)pc[0];
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                uint8_t *from = pc;
++                pc += (int8_t)pc[0];
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                JS_JIT_JUMPED(from);
++            }
+             BREAK;
+         CASE(OP_if_true):
+             {
+                 int res;
++                uint8_t *from;
+                 JSValue op1;
+ 
+                 op1 = sp[-1];
+@@ -19586,16 +19681,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     res = JS_ToBoolFree(ctx, op1);
+                 }
+                 sp--;
++                from = pc;
+                 if (res) {
+                     pc += (int32_t)get_u32(pc - 4) - 4;
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                JS_JIT_JUMPED(from);
+             }
+             BREAK;
+         CASE(OP_if_false):
+             {
+                 int res;
++                uint8_t *from;
+                 JSValue op1;
+ 
+                 op1 = sp[-1];
+@@ -19606,16 +19704,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     res = JS_ToBoolFree(ctx, op1);
+                 }
+                 sp--;
++                from = pc;
+                 if (!res) {
+                     pc += (int32_t)get_u32(pc - 4) - 4;
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                JS_JIT_JUMPED(from);
+             }
+             BREAK;
+         CASE(OP_if_true8):
+             {
+                 int res;
++                uint8_t *from;
+                 JSValue op1;
+ 
+                 op1 = sp[-1];
+@@ -19626,16 +19727,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     res = JS_ToBoolFree(ctx, op1);
+                 }
+                 sp--;
++                from = pc;
+                 if (res) {
+                     pc += (int8_t)pc[-1] - 1;
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                JS_JIT_JUMPED(from);
+             }
+             BREAK;
+         CASE(OP_if_false8):
+             {
+                 int res;
++                uint8_t *from;
+                 JSValue op1;
+ 
+                 op1 = sp[-1];
+@@ -19646,11 +19750,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     res = JS_ToBoolFree(ctx, op1);
+                 }
+                 sp--;
++                from = pc;
+                 if (!res) {
+                     pc += (int8_t)pc[-1] - 1;
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                JS_JIT_JUMPED(from);
+             }
+             BREAK;
+         CASE(OP_catch):
+@@ -37752,6 +37858,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+ {
+     int i;
+ 
++#ifdef QJS_JIT
++    if (b->jit)
++        stogir_js_free_function(rt->jit, b->jit);
++#endif
+     if (b->byte_code_buf)
+         free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
+ 
+@@ -65805,6 +65915,10 @@ uintptr_t js_std_cmd(int cmd, ...) {
+     return rv;
+ }
+ 
++#ifdef QJS_JIT
++#include "quickjs-jit.h"
++#endif
++
+ #undef malloc
+ #undef free
+ #undef realloc

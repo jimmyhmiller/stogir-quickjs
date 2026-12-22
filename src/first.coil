@@ -1,0 +1,482 @@
+;;; First code: each instruction as the interpreter does it, on the interpreter's own frame, so that it
+;;; can be gone into and out of anywhere. What is usual is done in place, the rest by QuickJS's own
+;;; functions, and what is rare or odd is left to the interpreter, which goes on from there. What
+;;; was seen is noted.
+(module js.first)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "native.cir" :as cir)
+(import "native.cir-ops" :as cop)
+(import "native-backend.jit.tier" :as tier)
+(import "js.quickjs" :use *)
+(import "js.functions" :use *)
+(import "js.opcodes" :as op)
+(import "js.build" :use *)
+
+;;; What is `down` from the top of the stack (0 is the top) when `h` are on it.
+(defn on-stack [(h i64) (down i64)] (-> i64) (* 16 (- (- h 1) down)))
+
+(defn copy! [(b (ptr Build)) (to u32) (at i64) (from u32) (off i64) (counted bool)] (-> void)
+  (let [v (load! b from off) k (kind! b from off)]
+    (when counted (dup! b v k))
+    (put! b to at v k)))
+;;; What `to` has at `at` is replaced by what is on top, which is gone from there, or if `keep` is not.
+(defn set-value! [(b (ptr Build)) (to u32) (at i64) (h i64) (keep bool)] (-> void)
+  (let [old (load! b to at) was (kind! b to at)]
+    (copy! b to at (.stack b) (on-stack h 0) keep)
+    (free-value! b old was)))
+
+;;; ---- what may throw ------------------------------------------------------------------------------
+;;; Calls the runtime for the instruction at `pc`, with `h` on the stack before it.
+(defn ask! [(b (ptr Build)) (which i64) (pc i64) (h i64) (args (slice u32))] (-> u32)
+  (let [r (ask-for! b which pc h args)]
+    (thrown-if! b (compare b cir/P-SLT r (const! b 0)) pc h)
+    r))
+(defn thrown-if! [(b (ptr Build)) (c u32) (pc i64) (h i64)] (-> void)
+  (let [off (cold! b) on (block! b)]
+    (if! b c off on)
+    (at! b off)
+    (leave! b THROWN (next-of b pc) h)
+    (at! b on)))
+(defn odd-if! [(b (ptr Build)) (c u32) (pc i64) (h i64)] (-> void)
+  (let [off (cold! b) on (block! b)]
+    (if! b c off on)
+    (at! b off)
+    (leave! b INTERPRET pc h)
+    (at! b on)))
+
+;;; ---- arithmetic -----------------------------------------------------------------------------------
+(defn both-ints! [(b (ptr Build)) (x u32) (y u32) (no u32)] (-> void)
+  (let [on (block! b)] (if! b (compare b cir/P-EQ (op2 b cop/OP-OR x y) (const! b INT)) on no) (at! b on)))
+
+;;; The operand at `off` as a float, if it is a number; `v` has it as it is.
+(defn to-float! [(b (ptr Build)) (off i64) (k u32) (no u32)] (-> u32)
+  (let [f (.f b) r (cir/new-var! f cop/T-F64) int (block! b) other (block! b) float (block! b) on (block! b)]
+    (if! b (compare b cir/P-EQ k (const! b FLOAT)) float other)
+    (at! b other)
+    (if! b (compare b cir/P-EQ k (const! b INT)) int no)
+    (at! b int)
+    (cir/def-var! f r (cir/op1! f cop/OP-SITOFP cop/T-F64 (int! b (.stack b) off) 0 0))
+    (br! b on)
+    (at! b float)
+    (cir/def-var! f r (as-double b (load! b (.stack b) off)))
+    (br! b on)
+    (at! b on)
+    (cir/use-var! f r)))
+
+;;; Any of + - * / % and the comparisons, of numbers; `slow` does the rest of it.
+(defn numeric! [(b (ptr Build)) (o i64) (pc i64) (h i64)] (-> void)
+  (let [f (.f b) s (.stack b)
+        x (on-stack h 1) y (on-stack h 0)
+        kx (kind! b s x) ky (kind! b s y)
+        floats (block! b) slow (cold! b) over (cold! b) done (block! b)
+        site (site-at (.fn b) pc)
+        compares (is-compare? o)]
+    (if (or (= o op/DIV) (= o op/POW))
+        (br! b floats)
+        (do
+          (both-ints! b kx ky floats)
+          (note! b site INTS)
+          (let [m (int! b s x) n (int! b s y)]
+            (cond
+              compares (put! b s x (compare b (int-predicate o) m n) (const! b BOOL))
+              (= o op/MOD)
+                (let [on (block! b)]
+                  ; Of what is below 0 the result may be -0, and by 0 there is none.
+                  (if! b (op2 b cop/OP-AND (compare b cir/P-SGE m (const! b 0)) (compare b cir/P-SGT n (const! b 0))) on over)
+                  (at! b on)
+                  (put-int! b s x (op2 b cop/OP-SREM m n)))
+              :else
+                (let [r (op2 b (cond (= o op/ADD) cop/OP-ADD (= o op/SUB) cop/OP-SUB :else cop/OP-MUL) m n)
+                      fits (block! b)]
+                  (if! b (compare b cir/P-EQ (sext! b r) r) fits over)
+                  (at! b fits)
+                  (when (= o op/MUL)
+                    ; 0 may be -0.
+                    (let [on (block! b) zero (cold! b)]
+                      (if! b (compare b cir/P-NE r (const! b 0)) on zero)
+                      (at! b zero)
+                      (if! b (compare b cir/P-SGE (op2 b cop/OP-OR m n) (const! b 0)) on over)
+                      (at! b on)))
+                  (put-int! b s x r))))
+          (br! b done)
+          (at! b over)
+          (note! b site OVER)
+          (br! b slow)))
+    (at! b floats)
+    (if (or (= o op/MOD) (= o op/POW))
+        (do (note! b site FLOATS) (br! b slow))
+        (let [other (cold! b)
+              m (to-float! b x kx other) n (to-float! b y ky other)]
+          (note! b site FLOATS)
+          (if compares
+              (put! b s x (cir/op2! f cop/OP-FCMP cop/T-I64 m n (float-predicate o) 0) (const! b BOOL))
+              (put! b s x (as-bits b (cir/op2! f (cond (= o op/ADD) cop/OP-FADD (= o op/SUB) cop/OP-FSUB (= o op/MUL) cop/OP-FMUL :else cop/OP-FDIV) cop/T-F64 m n 0 0))
+                    (const! b FLOAT)))
+          (br! b done)
+          (at! b other)
+          (note! b site OTHER)
+          (br! b slow)))
+    (at! b slow)
+    (cond compares (ask! b F-COMPARE pc h [(const! b o)])
+          (= o op/ADD) (ask! b F-ADD pc h [])
+          :else (ask! b F-BINARY pc h [(const! b o)]))
+    (br! b done)
+    (at! b done)))
+
+(defn bitwise! [(b (ptr Build)) (o i64) (pc i64) (h i64)] (-> void)
+  (let [s (.stack b) x (on-stack h 1) y (on-stack h 0) slow (cold! b) done (block! b) site (site-at (.fn b) pc)]
+    (both-ints! b (kind! b s x) (kind! b s y) slow)
+    (note! b site INTS)
+    (let [r (bits! b o (int! b s x) (int! b s y))]
+      (if (= o op/SHR)
+          (let [fits (block! b) over (cold! b)]
+            (if! b (compare b cir/P-SGE (sext! b r) (const! b 0)) fits over)
+            (at! b over)
+            (note! b site OVER)
+            (br! b slow)
+            (at! b fits)
+            (put-int! b s x r))
+          (put-int! b s x r)))
+    (br! b done)
+    (at! b slow)
+    (note! b site OTHER)
+    (ask! b F-LOGIC pc h [(const! b o)])
+    (br! b done)
+    (at! b done)))
+
+;;; One more or less than what is at `from` + `off`, to the same or, for i++, on top.
+(defn step! [(b (ptr Build)) (o i64) (pc i64) (h i64) (from u32) (off i64) (to i64) (by i64) (which i64) (args (slice u32))] (-> void)
+  (let [slow (cold! b) on (block! b) fits (block! b) done (block! b) site (site-at (.fn b) pc) float (block! b) other (cold! b)
+        k (kind! b from off)]
+    (if! b (compare b cir/P-EQ k (const! b INT)) on other)
+    (at! b on)
+    (note! b site INTS)
+    (let [r (op2 b cop/OP-ADD (int! b from off) (const! b by))]
+      (if! b (compare b cir/P-EQ (sext! b r) r) fits slow)
+      (at! b fits)
+      (put-int! b (if (= which F-INC-LOC) from (.stack b)) to r))
+    (br! b done)
+    (at! b other)
+    (note! b site FLOATS)
+    (if! b (compare b cir/P-EQ k (const! b FLOAT)) slow float)
+    (at! b float)
+    (note! b site OTHER)
+    (br! b slow)
+    (at! b slow)
+    (note! b site OVER)
+    (ask! b which pc h args)
+    (br! b done)
+    (at! b done)))
+
+;;; ---- properties ----------------------------------------------------------------------------------
+;;; Pointer `down` from the top if that is an object.
+(defn object! [(b (ptr Build)) (h i64) (down i64) (no u32)] (-> u32)
+  (let [on (block! b) s (.stack b)]
+    (if! b (compare b cir/P-EQ (kind! b s (on-stack h down)) (const! b OBJECT)) on no)
+    (at! b on)
+    (load! b s (on-stack h down))))
+;;; Where the property is in object `o`, if that has the shape first seen here and has it itself.
+(defn own-property! [(b (ptr Build)) (site (ptr Site)) (o u32) (no u32)] (-> u32)
+  (let [on (block! b) here (block! b) at (address! b site) shape (load! b at (offset-of (field (none-of [Site]) shapes)))]
+    (if! b (compare b cir/P-EQ (load! b o (known O-SHAPE)) shape) on no)
+    (at! b on)
+    (if! b (compare b cir/P-EQ (load! b at (offset-of (field (none-of [Site]) holders))) (const! b 0)) here no)
+    (at! b here)
+    (op2 b cop/OP-ADD (load! b o (known O-PROPS)) (op2 b cop/OP-SHL (load! b at (offset-of (field (none-of [Site]) places))) (const! b 4)))))
+
+(defn get-field! [(b (ptr Build)) (pc i64) (h i64) (atom i64) (keep bool)] (-> void)
+  (let [slow (cold! b) done (block! b) site (site-at (.fn b) pc) s (.stack b)
+        o (object! b h 0 slow)
+        at (own-property! b site o slow)
+        v (load! b at 0) k (kind! b at 0)]
+    (dup! b v k)
+    (if keep
+        (put! b s (on-stack h -1) v k)
+        (do (free-value! b o (const! b OBJECT))
+            (put! b s (on-stack h 0) v k)))
+    (br! b done)
+    (at! b slow)
+    (thrown-if! b (compare b cir/P-SLT (own! b (.get-field (.own b)) pc h [(const! b atom) (address! b site) (const! b (if keep 1 0)) (address! b (.fn b))]) (const! b 0)) pc h)
+    (br! b done)
+    (at! b done)))
+(defn put-field! [(b (ptr Build)) (pc i64) (h i64) (atom i64)] (-> void)
+  (let [slow (cold! b) done (block! b) site (site-at (.fn b) pc)
+        o (object! b h 1 slow)
+        at (own-property! b site o slow)]
+    (set-value! b at 0 h false)
+    (free-value! b o (const! b OBJECT))
+    (br! b done)
+    (at! b slow)
+    (thrown-if! b (compare b cir/P-SLT (own! b (.put-field (.own b)) pc h [(const! b atom) (address! b site) (address! b (.fn b))]) (const! b 0)) pc h)
+    (br! b done)
+    (at! b done)))
+
+;;; Where element `down` of the array under it is.
+(defn element! [(b (ptr Build)) (h i64) (down i64) (o u32) (no u32)] (-> u32)
+  (let [s (.stack b) index (block! b) array (block! b) in (block! b)]
+    (if! b (compare b cir/P-EQ (kind! b s (on-stack h down)) (const! b INT)) index no)
+    (at! b index)
+    (if! b (compare b cir/P-EQ (cir/load-mem! (.f b) cop/T-I64 o (known O-CLASS) 2 false) (const! b (known CLASS-ARRAY))) array no)
+    (at! b array)
+    (let [i (cir/load-mem! (.f b) cop/T-I64 s (on-stack h down) 4 false)]
+      (if! b (compare b cir/P-ULT i (cir/load-mem! (.f b) cop/T-I64 o (known O-COUNT) 4 false)) in no)
+      (at! b in)
+      (op2 b cop/OP-ADD (load! b o (known O-VALUES)) (op2 b cop/OP-SHL i (const! b 4))))))
+(defn get-element! [(b (ptr Build)) (pc i64) (h i64) (keep bool)] (-> void)
+  (let [slow (cold! b) done (block! b) site (site-at (.fn b) pc) s (.stack b)
+        o (object! b h 1 slow)
+        at (element! b h 0 o slow)
+        v (load! b at 0) k (kind! b at 0)]
+    (note! b site INTS)
+    (dup! b v k)
+    (if keep
+        (put! b s (on-stack h 0) v k)
+        (do (free-value! b o (const! b OBJECT))
+            (put! b s (on-stack h 1) v k)))
+    (br! b done)
+    (at! b slow)
+    (note! b site OTHER)
+    (ask! b (if keep F-GET-EL2 F-GET-EL) pc h [])
+    (br! b done)
+    (at! b done)))
+(defn put-element! [(b (ptr Build)) (pc i64) (h i64)] (-> void)
+  (let [slow (cold! b) done (block! b) site (site-at (.fn b) pc)
+        o (object! b h 2 slow)
+        at (element! b h 1 o slow)]
+    (note! b site INTS)
+    (set-value! b at 0 h false)
+    (free-value! b o (const! b OBJECT))
+    (br! b done)
+    (at! b slow)
+    (note! b site OTHER)
+    (ask! b F-PUT-EL pc h [])
+    (br! b done)
+    (at! b done)))
+
+;;; ---- variables -------------------------------------------------------------------------------------
+(defn captured-value! [(b (ptr Build)) (n i64)] (-> u32) (load! b (load! b (.refs b) (* 8 n)) (known REF-VALUE)))
+(defn uninitialized? [(b (ptr Build)) (at u32) (off i64)] (-> u32) (compare b cir/P-EQ (kind! b at off) (const! b UNINITIALIZED)))
+(defn initialized? [(b (ptr Build)) (at u32) (off i64)] (-> u32) (compare b cir/P-NE (kind! b at off) (const! b UNINITIALIZED)))
+
+;;; Whether what is on top is true; it is gone.
+(defn truth! [(b (ptr Build)) (pc i64) (h i64)] (-> u32)
+  (let [f (.f b) s (.stack b) at (on-stack h 0) r (cir/new-var! f cop/T-I64) easy (block! b) slow (block! b) on (block! b)]
+    (if! b (compare b cir/P-ULE (kind! b s at) (const! b UNDEFINED)) easy slow)
+    (at! b easy)
+    (cir/def-var! f r (compare b cir/P-NE (int! b s at) (const! b 0)))
+    (br! b on)
+    (at! b slow)
+    (cir/def-var! f r (ask-for! b F-TO-BOOL pc h []))
+    (br! b on)
+    (at! b on)
+    (cir/use-var! f r)))
+
+(defn jump! [(b (ptr Build)) (pc i64) (to i64) (h i64)] (-> void)
+  (when (<= to pc) (poll! b to h))
+  (br! b (get (.blocks b) to)))
+
+;;; ---- one instruction ---------------------------------------------------------------------------------
+(defn stack-move! [(b (ptr Build)) (h i64) (from (slice i64)) (dup i64)] (-> void)
+  ; `from`: what each place from the top down has, by how far down it was. `dup` is one now there twice.
+  (let [s (.stack b) heap (malloc-allocator) (mut vs) (ArrayList::new [u32] heap) (mut ks) (ArrayList::new [u32] heap)
+        more (if (>= dup 0) 1 0)]
+    (for [x from] (do (push! (mut vs) (load! b s (on-stack h x))) (push! (mut ks) (kind! b s (on-stack h x)))))
+    (when (>= dup 0) (dup! b (load! b s (on-stack h dup)) (kind! b s (on-stack h dup))))
+    (for [i (range 0 (len vs))] (put! b s (on-stack (+ h more) i) (get vs i) (get ks i)))
+    (free! (mut vs))
+    (free! (mut ks))))
+
+;;; Whether the next is gone on to.
+(defn instruction! [(b (ptr Build)) (pc i64) (h i64)] (-> bool)
+  (let [f (.f b) fun (.fn b) code (.code fun) s (.stack b)
+        o (byte-at code pc) x (plain code pc) n (.n x) o (.op x)
+        next (+ pc (size-of (byte-at code pc)))
+        top (on-stack h -1)
+        site (site-at fun pc)
+        (mut on) true]
+    (cond
+      (= o op/PUSH-I32) (put! b s top (const! b (& n 0xffffffff)) (const! b INT))
+      (= o op/PUSH-CONST) (copy! b s top (address! b (p/cast (ptr u8) (pointer-of (.b fun) (known B-CPOOL)))) (* 16 n) true)
+      (= o op/UNDEFINED) (put! b s top (const! b 0) (const! b UNDEFINED))
+      (= o op/NULL) (put! b s top (const! b 0) (const! b NULL))
+      (= o op/PUSH-FALSE) (put! b s top (const! b 0) (const! b BOOL))
+      (= o op/PUSH-TRUE) (put! b s top (const! b 1) (const! b BOOL))
+      (= o op/PUSH-ATOM-VALUE) (ask! b F-ATOM-VALUE pc h [(const! b n)])
+      (= o op/PUSH-EMPTY-STRING) (ask! b F-EMPTY-STRING pc h [])
+      (= o op/PUSH-THIS)
+        (let [easy (block! b) slow (cold! b) done (block! b) k (kind! b (.st b) (known ST-THIS))]
+          (if! b (compare b cir/P-EQ k (const! b OBJECT)) easy slow)
+          (at! b easy)
+          (copy! b s top (.st b) (known ST-THIS) true)
+          (br! b done)
+          (at! b slow)
+          (ask! b F-PUSH-THIS pc h [])
+          (br! b done)
+          (at! b done))
+      (and (= o op/SPECIAL-OBJECT) (<= n 4)) (ask! b F-SPECIAL-OBJECT pc h [(const! b n)])
+      (= o op/REST) (ask! b F-REST pc h [(const! b n)])
+      (= o op/FCLOSURE) (ask! b F-CLOSURE pc h [(const! b n)])
+      (= o op/OBJECT) (ask! b F-OBJECT pc h [])
+
+      (= o op/DROP) (free-value! b (load! b s (on-stack h 0)) (kind! b s (on-stack h 0)))
+      (= o op/NIP) (do (free-value! b (load! b s (on-stack h 1)) (kind! b s (on-stack h 1))) (copy! b s (on-stack h 1) s (on-stack h 0) false))
+      (= o op/NIP1)
+        (do (free-value! b (load! b s (on-stack h 2)) (kind! b s (on-stack h 2)))
+            (copy! b s (on-stack h 2) s (on-stack h 1) false)
+            (copy! b s (on-stack h 1) s (on-stack h 0) false))
+      (= o op/DUP) (copy! b s top s (on-stack h 0) true)
+      (= o op/DUP1) (stack-move! b h [0 1 1] 1)
+      (= o op/DUP2) (do (copy! b s top s (on-stack h 1) true) (copy! b s (on-stack h -2) s (on-stack h 0) true))
+      (= o op/DUP3)
+        (do (copy! b s top s (on-stack h 2) true) (copy! b s (on-stack h -2) s (on-stack h 1) true) (copy! b s (on-stack h -3) s (on-stack h 0) true))
+      (= o op/INSERT2) (stack-move! b h [0 1 0] 0)
+      (= o op/INSERT3) (stack-move! b h [0 1 2 0] 0)
+      (= o op/INSERT4) (stack-move! b h [0 1 2 3 0] 0)
+      (= o op/PERM3) (stack-move! b h [0 2 1] -1)
+      (= o op/PERM4) (stack-move! b h [0 2 3 1] -1)
+      (= o op/PERM5) (stack-move! b h [0 2 3 4 1] -1)
+      (= o op/SWAP) (stack-move! b h [1 0] -1)
+      (= o op/SWAP2) (stack-move! b h [2 3 0 1] -1)
+      (= o op/ROT3L) (stack-move! b h [2 0 1] -1)
+      (= o op/ROT3R) (stack-move! b h [1 2 0] -1)
+      (= o op/ROT4L) (stack-move! b h [3 0 1 2] -1)
+      (= o op/ROT5L) (stack-move! b h [4 0 1 2 3] -1)
+
+      (= o op/GET-LOC) (copy! b s top (.vars b) (* 16 n) true)
+      (= o op/PUT-LOC) (set-value! b (.vars b) (* 16 n) h false)
+      (= o op/SET-LOC) (set-value! b (.vars b) (* 16 n) h true)
+      (= o op/GET-LOC0-LOC1) (do (copy! b s top (.vars b) 0 true) (copy! b s (on-stack h -2) (.vars b) 16 true))
+      (= o op/GET-ARG) (copy! b s top (.args b) (* 16 n) true)
+      (= o op/PUT-ARG) (set-value! b (.args b) (* 16 n) h false)
+      (= o op/SET-ARG) (set-value! b (.args b) (* 16 n) h true)
+      (= o op/GET-VAR-REF) (copy! b s top (captured-value! b n) 0 true)
+      (= o op/PUT-VAR-REF) (set-value! b (captured-value! b n) 0 h false)
+      (= o op/SET-VAR-REF) (set-value! b (captured-value! b n) 0 h true)
+      (= o op/SET-LOC-UNINITIALIZED)
+        (let [old (load! b (.vars b) (* 16 n)) was (kind! b (.vars b) (* 16 n))]
+          (put! b (.vars b) (* 16 n) (const! b 0) (const! b UNINITIALIZED))
+          (free-value! b old was))
+      (= o op/GET-LOC-CHECK) (do (odd-if! b (uninitialized? b (.vars b) (* 16 n)) pc h) (copy! b s top (.vars b) (* 16 n) true))
+      (= o op/PUT-LOC-CHECK) (do (odd-if! b (uninitialized? b (.vars b) (* 16 n)) pc h) (set-value! b (.vars b) (* 16 n) h false))
+      (= o op/PUT-LOC-CHECK-INIT) (do (odd-if! b (initialized? b (.vars b) (* 16 n)) pc h) (set-value! b (.vars b) (* 16 n) h false))
+      (= o op/GET-VAR-REF-CHECK) (let [at (captured-value! b n)] (odd-if! b (uninitialized? b at 0) pc h) (copy! b s top at 0 true))
+      (= o op/PUT-VAR-REF-CHECK) (let [at (captured-value! b n)] (odd-if! b (uninitialized? b at 0) pc h) (set-value! b at 0 h false))
+      (= o op/PUT-VAR-REF-CHECK-INIT) (let [at (captured-value! b n)] (odd-if! b (initialized? b at 0) pc h) (set-value! b at 0 h false))
+      (= o op/CLOSE-LOC) (do (ask-for! b F-CLOSE-LOC pc h [(const! b n)]) (do))
+      (or (= o op/GET-VAR) (= o op/GET-VAR-UNDEF)) (ask! b F-GET-VAR pc h [(const! b n) (const! b (- o op/GET-VAR-UNDEF))])
+      (or (= o op/PUT-VAR) (= o op/PUT-VAR-INIT)) (ask! b F-PUT-VAR pc h [(const! b n) (const! b (- o op/PUT-VAR))])
+
+      (= o op/GET-FIELD) (get-field! b pc h n false)
+      (= o op/GET-FIELD2) (get-field! b pc h n true)
+      (= o op/PUT-FIELD) (put-field! b pc h n)
+      (= o op/DEFINE-FIELD) (ask! b F-DEFINE-FIELD pc h [(const! b n)])
+      (= o op/GET-ARRAY-EL) (get-element! b pc h false)
+      (= o op/GET-ARRAY-EL2) (get-element! b pc h true)
+      (= o op/PUT-ARRAY-EL) (put-element! b pc h)
+      (= o op/GET-SUPER) (ask! b F-GET-SUPER pc h [])
+      (= o op/ARRAY-FROM) (ask! b F-ARRAY-FROM pc h [(const! b n)])
+
+      (or (= o op/CALL) (= o op/CALL-METHOD))
+        (thrown-if! b (compare b cir/P-SLT (own! b (if (= o op/CALL) (.call (.own b)) (.call-method (.own b))) pc h [(const! b n) (address! b site) (address! b fun)]) (const! b 0)) pc h)
+      ; These return what is given back.
+      (or (= o op/TAIL-CALL) (= o op/TAIL-CALL-METHOD))
+        (let [under (- (- h n) (if (= o op/TAIL-CALL) 1 2))]
+          (thrown-if! b (compare b cir/P-SLT (own! b (if (= o op/TAIL-CALL) (.call (.own b)) (.call-method (.own b))) pc h [(const! b n) (address! b site) (address! b fun)]) (const! b 0)) pc h)
+          (copy! b (.st b) (known ST-RET) s (* 16 under) false)
+          (leave! b DONE pc under)
+          (set! on false))
+      (= o op/CALL-CONSTRUCTOR)
+        (thrown-if! b (compare b cir/P-SLT (own! b (.construct (.own b)) pc h [(const! b n) (address! b site) (address! b fun)]) (const! b 0)) pc h)
+      (= o op/CHECK-CTOR) (odd-if! b (compare b cir/P-EQ (kind! b (.st b) (known ST-NEW-TARGET)) (const! b UNDEFINED)) pc h)
+
+      (or (= o op/IF-TRUE) (= o op/IF-FALSE))
+        (let [c (truth! b pc h) yes (block! b) no (block! b) h (- h 1)]
+          (if (= o op/IF-TRUE) (if! b c yes no) (if! b c no yes))
+          (at! b yes)
+          (count-way! b site (offset-of (field (none-of [Site]) yes)))
+          (jump! b pc (target-of code pc) h)
+          (at! b no)
+          (count-way! b site (offset-of (field (none-of [Site]) no))))
+      (= o op/GOTO) (do (jump! b pc (target-of code pc) h) (set! on false))
+      (= o op/CATCH) (put! b s top (const! b (target-of code pc)) (const! b CATCH))
+      (= o op/GOSUB) (do (put! b s top (const! b next) (const! b INT)) (jump! b pc (target-of code pc) (+ h 1)) (set! on false))
+      (= o op/RETURN)
+        (do (copy! b (.st b) (known ST-RET) s (on-stack h 0) false) (leave! b DONE pc (- h 1)) (set! on false))
+      (= o op/RETURN-UNDEF) (do (put! b (.st b) (known ST-RET) (const! b 0) (const! b UNDEFINED)) (leave! b DONE pc h) (set! on false))
+
+      (or (or (= o op/ADD) (or (= o op/SUB) (= o op/MUL))) (or (= o op/DIV) (or (= o op/MOD) (= o op/POW)))) (numeric! b o pc h)
+      (is-compare? o) (numeric! b o pc h)
+      (or (= o op/IN) (= o op/INSTANCEOF)) (ask! b F-COMPARE pc h [(const! b o)])
+      (and (>= o op/SHL) (<= o op/OR)) (bitwise! b o pc h)
+      (or (= o op/INC) (= o op/DEC)) (step! b o pc h s (on-stack h 0) (on-stack h 0) (if (= o op/INC) 1 -1) F-UNARY [(const! b o)])
+      (or (= o op/POST-INC) (= o op/POST-DEC)) (step! b o pc h s (on-stack h 0) top (if (= o op/POST-INC) 1 -1) F-UNARY [(const! b o)])
+      (or (= o op/INC-LOC) (= o op/DEC-LOC))
+        (step! b o pc h (.vars b) (* 16 n) (* 16 n) (if (= o op/INC-LOC) 1 -1) F-INC-LOC [(const! b n) (const! b (if (= o op/INC-LOC) op/INC op/DEC))])
+      (= o op/ADD-LOC)
+        (let [slow (cold! b) done (block! b) at (* 16 n) t (on-stack h 0) over (cold! b)]
+          (both-ints! b (kind! b (.vars b) at) (kind! b s t) slow)
+          (note! b site INTS)
+          (let [r (op2 b cop/OP-ADD (int! b (.vars b) at) (int! b s t)) fits (block! b)]
+            (if! b (compare b cir/P-EQ (sext! b r) r) fits over)
+            (at! b fits)
+            (put-int! b (.vars b) at r)
+            (br! b done))
+          (at! b over)
+          (note! b site OVER)
+          (br! b slow)
+          (at! b slow)
+          (note! b site OTHER)
+          (ask! b F-ADD-LOC pc h [(const! b n)])
+          (br! b done)
+          (at! b done))
+      (or (= o op/NEG) (or (= o op/PLUS) (= o op/NOT))) (ask! b F-UNARY pc h [(const! b o)])
+      (= o op/LNOT) (let [c (truth! b pc h)] (put! b s (on-stack h 0) (op2 b cop/OP-XOR c (const! b 1)) (const! b BOOL)))
+      (= o op/TYPEOF) (ask! b F-TYPEOF pc h [])
+      (or (= o op/IS-UNDEFINED) (or (= o op/IS-NULL) (= o op/IS-UNDEFINED-OR-NULL)))
+        (let [k (kind! b s (on-stack h 0)) v (load! b s (on-stack h 0))
+              c (cond (= o op/IS-UNDEFINED) (compare b cir/P-EQ k (const! b UNDEFINED))
+                      (= o op/IS-NULL) (compare b cir/P-EQ k (const! b NULL))
+                      :else (compare b cir/P-ULE (op2 b cop/OP-SUB k (const! b NULL)) (const! b 1)))]
+          (free-value! b v k)
+          (put! b s (on-stack h 0) c (const! b BOOL)))
+      (or (= o op/FOR-IN-START) (= o op/FOR-IN-NEXT)) (ask! b F-ITERATE pc h [(const! b o) (const! b 0)])
+      (= o op/FOR-OF-START) (do (ask! b F-ITERATE pc h [(const! b o) (const! b 0)]) (put! b s (on-stack h -2) (const! b 0) (const! b CATCH)))
+      (= o op/FOR-OF-NEXT) (ask! b F-ITERATE pc h [(const! b o) (const! b n)])
+      (= o op/NOP) (do)
+      :else (do (leave! b INTERPRET pc h) (set! on false)))
+    on))
+
+(defn reach! [(heads (ptr u8)) (waiting (mut (ArrayList i64))) (to i64)] (-> void)
+  (when (= (load (index heads to)) (: 0 u8))
+    (do (set! (index heads to) (: 1 u8))
+        (push! (mut waiting) to))))
+;;; The function from `start` on.
+(defn build! [(b (ptr Build)) (start i64)] (-> void)
+  (let [fun (.fn b) code (.code fun)
+        (mut waiting) (ArrayList::new [i64] (malloc-allocator))
+        heads (zeros [u8] (+ (.size fun) 1))]
+    ; A block for each place that is jumped to, and for this one.
+    (for [pc (range 0 (.size fun))]
+      (push! (field b blocks) (if (and (>= (height-at fun pc) 0) (or (= pc start) (jumped-to? fun pc))) (block! b) (cir/none))))
+    (br! b (get (.blocks b) start))
+    (push! (mut waiting) start)
+    (set! (index heads start) (: 1 u8))
+    (while (> (len waiting) 0)
+      (let [(mut pc) (get waiting (- (len waiting) 1)) (mut on) true]
+        (pop! (mut waiting))
+        (at! b (get (.blocks b) pc))
+        (when (or (loop? fun pc) (= pc 0)) (count! b pc))
+        (while on
+          (let [o (byte-at code pc) h (height-at fun pc) next (+ pc (size-of o))]
+            (set! on (instruction! b pc h))
+            (when (and (jumps? o) (!= o op/CATCH)) (reach! heads (mut waiting) (target-of code pc)))
+            (when on
+              (if (not (none? (get (.blocks b) next)))
+                  (do (br! b (get (.blocks b) next))
+                      (reach! heads (mut waiting) next)
+                      (set! on false))
+                  (set! pc next)))))))
+    (free! (mut waiting))
+    (free-memory heads)))

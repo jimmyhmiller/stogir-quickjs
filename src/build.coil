@@ -1,0 +1,171 @@
+;;; What both compilers write CIR with: values in memory as QuickJS has them, a payload and a kind of
+;;; a word each; counting; and leaving for the interpreter.
+(module js.build)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "native.cir" :as cir)
+(import "native.cir-ops" :as cop)
+(import "native-backend.jit.tier" :as tier)
+(import "js.quickjs" :use *)
+(import "js.functions" :use *)
+(import "js.opcodes" :as op)
+
+;;; The functions of this compiler that its code calls.
+(defstruct Own [(used u32) (get-field u32) (put-field u32) (call u32) (call-method u32) (construct u32)])
+
+(defstruct Build
+  [(f (ptr cir/Func)) (fn (ptr Fn)) (version (ptr tier/Version)) (symbols (ptr u32)) (own Own) (tiers i64)
+   (st u32) (ctx u32) (stack u32) (vars u32) (args u32) (refs u32) (sf u32)
+   (blocks (ArrayList u32))])
+
+;;; What code gives back: how the function goes on (js_jit_enter), or that it is to be gone on with in
+;;; the best code there is, or in first code as better code was left.
+(const INTERPRET 0)
+(const DONE 1)
+(const THROWN 2)
+(const AGAIN 3)
+(const LEFT 4)
+
+(defn op2 [(b (ptr Build)) (o i64) (x u32) (y u32)] (-> u32) (cir/op2! (.f b) o cop/T-I64 x y 0 0))
+(defn compare [(b (ptr Build)) (how i64) (x u32) (y u32)] (-> u32) (cir/op2! (.f b) cop/OP-ICMP cop/T-I64 x y how 0))
+(defn const! [(b (ptr Build)) (n i64)] (-> u32) (cir/iconst! (.f b) n))
+(defn address! [T] [(b (ptr Build)) (o (ptr T))] (-> u32) (const! b (p/cast i64 o)))
+(defn as-bits [(b (ptr Build)) (v u32)] (-> u32) (cir/op1! (.f b) cop/OP-BITCAST cop/T-I64 v 0 0))
+(defn as-double [(b (ptr Build)) (v u32)] (-> u32) (cir/op1! (.f b) cop/OP-BITCAST cop/T-F64 v 0 0))
+(defn sext! [(b (ptr Build)) (v u32)] (-> u32) (cir/op1! (.f b) cop/OP-SEXT cop/T-I64 v 32 0))
+(defn block! [(b (ptr Build))] (-> u32) (cir/new-block! (.f b)))
+(defn cold! [(b (ptr Build))] (-> u32) (let [x (cir/new-block! (.f b))] (cir/mark-cold! (.f b) x) x))
+(defn at! [(b (ptr Build)) (x u32)] (-> void) (cir/set-block! (.f b) x))
+(defn br! [(b (ptr Build)) (x u32)] (-> void) (cir/br! (.f b) x))
+(defn if! [(b (ptr Build)) (c u32) (yes u32) (no u32)] (-> void) (cir/condbr! (.f b) c yes no))
+(defn none? [(v u32)] (-> bool) (= v (cir/none)))
+(defn offset-of [T] [(at (ptr T))] (-> i64) (p/cast i64 at))
+(defn none-of [T] [] (-> (ptr T)) (p/cast (ptr T) 0))
+
+;;; ---- memory ---------------------------------------------------------------------------------------
+(defn load! [(b (ptr Build)) (from u32) (off i64)] (-> u32) (cir/load-mem! (.f b) cop/T-I64 from off 8 false))
+(defn int! [(b (ptr Build)) (from u32) (off i64)] (-> u32) (cir/load-mem! (.f b) cop/T-I64 from off 4 true))
+(defn kind! [(b (ptr Build)) (from u32) (off i64)] (-> u32) (cir/load-mem! (.f b) cop/T-I64 from (+ off 8) 4 true))
+(defn store-to! [(b (ptr Build)) (to u32) (off i64) (v u32)] (-> void) (cir/store-mem! (.f b) to v off 8) (do))
+(defn put! [(b (ptr Build)) (to u32) (off i64) (v u32) (k u32)] (-> void)
+  (store-to! b to off v)
+  (store-to! b to (+ off 8) k))
+(defn put-int! [(b (ptr Build)) (to u32) (off i64) (v u32)] (-> void)
+  (put! b to off (cir/op1! (.f b) cop/OP-ZEXT cop/T-I64 v 32 0) (const! b INT)))
+
+;;; ---- counts ---------------------------------------------------------------------------------------
+(defn counted? [(b (ptr Build)) (k u32)] (-> u32) (compare b cir/P-SLT k (const! b 0)))
+(defn count-up! [(b (ptr Build)) (v u32)] (-> void)
+  (let [f (.f b)] (cir/store-mem! f v (op2 b cop/OP-ADD (cir/load-mem! f cop/T-I64 v (known COUNT-AT) 4 true) (const! b 1)) (known COUNT-AT) 4) (do)))
+(defn count-down! [(b (ptr Build)) (v u32) (k u32)] (-> void)
+  (let [f (.f b) gone (cold! b) on (block! b)
+        n (op2 b cop/OP-SUB (cir/load-mem! f cop/T-I64 v (known COUNT-AT) 4 true) (const! b 1))]
+    (cir/store-mem! f v n (known COUNT-AT) 4)
+    (if! b (compare b cir/P-SLE n (const! b 0)) gone on)
+    (at! b gone)
+    (call! b (load (index (.symbols b) F-FREE-VALUE)) [(load! b (.ctx b) (known CTX-RT)) v k])
+    (br! b on)
+    (at! b on)))
+;;; What has value `v` of kind `k` is one more, or one less.
+(defn dup! [(b (ptr Build)) (v u32) (k u32)] (-> void)
+  (let [yes (block! b) on (block! b)]
+    (if! b (counted? b k) yes on)
+    (at! b yes)
+    (count-up! b v)
+    (br! b on)
+    (at! b on)))
+(defn free-value! [(b (ptr Build)) (v u32) (k u32)] (-> void)
+  (let [yes (block! b) on (block! b)]
+    (if! b (counted? b k) yes on)
+    (at! b yes)
+    (count-down! b v k)
+    (br! b on)
+    (at! b on)))
+
+;;; ---- calls ------------------------------------------------------------------------------------------
+(defn call! [(b (ptr Build)) (symbol u32) (args (slice u32))] (-> u32)
+  (let [heap (malloc-allocator)
+        (mut all) (ArrayList::new [u32] heap)
+        (mut flags) (ArrayList::new [u32] heap)
+        (mut types) (ArrayList::new [u8] heap)]
+    (for [a args] (do (push! (mut all) a) (push! (mut flags) (: 0 u32))))
+    (push! (mut types) (cast u8 cop/T-I64))
+    (let [c (cir/call! (.f b) symbol (cir/none) (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags))
+                       (p/cast (ptr (ArrayList u8)) (mut types)) false)]
+      (free! (mut all))
+      (free! (mut flags))
+      (free! (mut types))
+      c)))
+(defn next-of [(b (ptr Build)) (pc i64)] (-> i64) (+ pc (size-of (byte-at (.code (.fn b)) pc))))
+(defn code-place! [(b (ptr Build)) (pc i64)] (-> u32) (address! b (index (.code (.fn b)) pc)))
+;;; Calls what does the instruction at `pc` with the state, the top of the stack and `args`; it gives
+;;; back a C int. A stack trace tells where the frame is by its pc.
+(defn with-state! [(b (ptr Build)) (symbol u32) (pc i64) (h i64) (args (slice u32))] (-> u32)
+  (let [(mut all) (ArrayList::new [u32] (malloc-allocator))]
+    (store-to! b (.sf b) (known SF-PC) (code-place! b (next-of b pc)))
+    (push! (mut all) (.st b))
+    (push! (mut all) (op2 b cop/OP-ADD (.stack b) (const! b (* 16 h))))
+    (for [a args] (push! (mut all) a))
+    (let [r (sext! b (call! b symbol (slice all)))]
+      (free! (mut all))
+      r)))
+(defn ask-for! [(b (ptr Build)) (which i64) (pc i64) (h i64) (args (slice u32))] (-> u32)
+  (with-state! b (load (index (.symbols b) which)) pc h args))
+(defn own! [(b (ptr Build)) (symbol u32) (pc i64) (h i64) (args (slice u32))] (-> u32) (with-state! b symbol pc h args))
+
+;;; ---- on elsewhere --------------------------------------------------------------------------------------
+;;; Out of here: the function goes on from `pc` with `h` on the stack, all of it in the frame.
+(defn leave! [(b (ptr Build)) (how i64) (pc i64) (h i64)] (-> void)
+  (store-to! b (.st b) (known ST-PC) (code-place! b pc))
+  (store-to! b (.st b) (known ST-SP) (op2 b cop/OP-ADD (.stack b) (const! b (* 16 h))))
+  (cir/ret1! (.f b) (const! b how)))
+;;; To better code from `pc`, if there is some.
+(defn count! [(b (ptr Build)) (pc i64)] (-> void)
+  (let [me (.function (.version b)) count (address! b (field me count))
+        n (op2 b cop/OP-SUB (load! b count 0) (const! b 1))
+        ask (cold! b) go (cold! b) on (block! b)]
+    (store-to! b count 0 n)
+    (if! b (compare b cir/P-SLT n (const! b 0)) ask on)
+    (at! b ask)
+    (if! b (compare b cir/P-NE (call! b (.used (.own b)) [(const! b (.tiers b)) (address! b me) (const! b pc)]) (const! b 0)) go on)
+    (at! b go)
+    (leave! b AGAIN pc (height-at (.fn b) pc))
+    (at! b on)))
+;;; Whoever runs the program may want it to stop, at every loop.
+(defn poll! [(b (ptr Build)) (to i64) (h i64)] (-> void)
+  (let [f (.f b) at (known CTX-INTERRUPTS)
+        n (op2 b cop/OP-SUB (cir/load-mem! f cop/T-I64 (.ctx b) at 4 true) (const! b 1))
+        ask (cold! b) off (cold! b) on (block! b)]
+    (cir/store-mem! f (.ctx b) n at 4)
+    (if! b (compare b cir/P-SLE n (const! b 0)) ask on)
+    (at! b ask)
+    (if! b (compare b cir/P-SLT (sext! b (call! b (load (index (.symbols b) F-POLL)) [(.st b)])) (const! b 0)) off on)
+    (at! b off)
+    (leave! b THROWN to h)
+    (at! b on)))
+
+;;; ---- notes ------------------------------------------------------------------------------------------------
+(defn note! [(b (ptr Build)) (site (ptr Site)) (what i64)] (-> void)
+  (cir/store-mem! (.f b) (address! b site) (const! b 1) (+ (offset-of (field (none-of [Site]) seen)) what) 1)
+  (do))
+(defn count-way! [(b (ptr Build)) (site (ptr Site)) (off i64)] (-> void)
+  (let [at (address! b site)] (store-to! b at off (op2 b cop/OP-ADD (load! b at off) (const! b 1)))))
+
+;;; ---- numbers -----------------------------------------------------------------------------------------------
+(defn is-compare? [(o i64)] (-> bool) (or (and (>= o op/LT) (<= o op/GTE)) (and (>= o op/EQ) (<= o op/STRICT-NEQ))))
+(defn int-predicate [(o i64)] (-> i64)
+  (cond (= o op/LT) cir/P-SLT (= o op/LTE) cir/P-SLE (= o op/GT) cir/P-SGT (= o op/GTE) cir/P-SGE
+        (or (= o op/EQ) (= o op/STRICT-EQ)) cir/P-EQ :else cir/P-NE))
+(defn float-predicate [(o i64)] (-> i64)
+  (cond (= o op/LT) cir/F-OLT (= o op/LTE) cir/F-OLE (= o op/GT) cir/F-OGT (= o op/GTE) cir/F-OGE
+        (or (= o op/EQ) (= o op/STRICT-EQ)) cir/F-OEQ :else cir/F-UNE))
+;;; Of integers of 32 bits, extended; the result is to be cut to that.
+(defn bits! [(b (ptr Build)) (o i64) (x u32) (y u32)] (-> u32)
+  (let [by (op2 b cop/OP-AND y (const! b 31))]
+    (cond (= o op/SHL) (op2 b cop/OP-SHL x by)
+          (= o op/SAR) (op2 b cop/OP-ASHR x by)
+          (= o op/SHR) (op2 b cop/OP-LSHR (cir/op1! (.f b) cop/OP-ZEXT cop/T-I64 x 32 0) by)
+          (= o op/AND) (op2 b cop/OP-AND x y)
+          (= o op/XOR) (op2 b cop/OP-XOR x y)
+          :else (op2 b cop/OP-OR x y))))
