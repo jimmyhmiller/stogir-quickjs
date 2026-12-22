@@ -549,13 +549,56 @@
           (seen? site INTS) (if (or (= x DOUBLE) (= y DOUBLE)) DOUBLE WHOLE)
           :else NOTHING)))
 
+;;; Whether `x` and `y` are strings to be joined, as far as was seen.
+(defn joins? [(s (ptr Scope)) (pc i64) (x Val) (y Val)] (-> bool)
+  (let [left (stopped s pc)]
+    (and (= (type-seen (.got (seen s pc))) TEXT)
+         (if (and (= (.type x) TEXT) (= (.type y) TEXT)) (< left 2) (and (= left 0) (and (can-be? x TEXT) (can-be? y TEXT)))))))
+;;; Variable `k`, or -1, is about to get what comes of it and nobody else goes by what it has, so that may be used up.
+;;; `others` is how much of the stack is not to do with it.
+(defn used-up? [(s (ptr Scope)) (k i64) (others i64)] (-> bool)
+  (and (and (>= k 0) (not (framed? s k)))
+       (and (= (.own (val-at s k)) OWNED)
+            (let [(mut alone) true all (+ (.args s) (.vars s))]
+              (for [i (range all (+ all others))] (when (= (.of (val-at s i)) k) (set! alone false)))
+              alone))))
+;;; The variable of ours the next instruction puts what is on top in, or -1.
+(defn put-next [(s (ptr Scope)) (pc i64)] (-> i64)
+  (let [f (.fun s) next (after f pc)]
+    (if (or (>= next (.size f)) (jumped-to? f next))
+        -1
+        (let [x (plain (.code f) next) o (.op x)]
+          (cond (or (= o op/PUT-LOC) (= o op/SET-LOC)) (+ (.args s) (.n x))
+                (or (= o op/PUT-ARG) (= o op/SET-ARG)) (.n x)
+                :else -1)))))
+;;; The strings at places `i` and `j` joined, counted. `given` says that whoever has the first gives it up.
+(defn join! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (i i64) (j i64) (given bool)] (-> Val)
+  (let [x (.v (need-type! b s pc i TEXT)) y (.v (need-type! b s pc j TEXT))
+        r (call! b (load (index (.symbols b) F-APPEND)) [(.ctx b) x y (const! b (if given 1 0))])]
+    ; Too long for this, or no memory: nothing happened yet.
+    (need! b s pc (compare b cir/P-NE r (const! b 0)))
+    (owned-as TEXT r)))
+(defn owned-as [(t i64) (v u32)] (-> Val) (let [(mut x) (val t v)] (set! (.own x) OWNED) x))
+(defn append! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> i64)
+  (let [i (place-of-stack s 1) j (place-of-stack s 0) x (look! b s i) to (put-next s pc)
+        from-variable (and (= (.own x) LENT) (and (= (.of x) to) (used-up? s to (- (.height s) 2))))
+        r (join! b s pc i j (or from-variable (= (.own x) OWNED))) y (val-at s j)]
+    ; It has nothing now, till the next instruction.
+    (when from-variable (put-val! s to (val NONE (cir/none))))
+    (drop-two! s)
+    (push-val! s r)
+    (let-go! b s y)
+    ON))
+
 ;;; False if it is not known here how to go on.
-(defn arithmetic! [(b (ptr Build)) (s (ptr Scope)) (o i64) (pc i64)] (-> i64)
+(defn arithmetic!  [(b (ptr Build)) (s (ptr Scope)) (o i64) (pc i64)] (-> i64)
   (let [f (.f b) how (operands b s pc o) i (place-of-stack s 1) j (place-of-stack s 0) site (seen s pc) compares (is-compare? o)
         rest (and (= o op/MOD) (< (stopped s pc) 2))]
     (cond
       (= how NOTHING) (do (stop! b s pc) LEAVES)
-      (= how ANY) (if compares (equal! b s o pc) (by-first! b s pc))
+      (= how ANY) (cond compares (equal! b s o pc)
+                        (and (= o op/ADD) (joins? s pc (look! b s i) (look! b s j))) (append! b s pc)
+                        :else (by-first! b s pc))
       ; A remainder of integers is one, but for one of 0 of what was below it.
       (or (= how WHOLE) (and rest (and (= how DOUBLE) (and (not (seen? site FLOATS)) (and (!= (.type (val-at s i)) DOUBLE) (!= (.type (val-at s j)) DOUBLE))))))
         (let [m (.v (need-type! b s pc i WHOLE)) n (.v (need-type! b s pc j WHOLE))]
@@ -1406,7 +1449,13 @@
                       (pop-val! b s)
                       (assign! b s k (val DOUBLE r))))
                 ON)
-              (variable-by-first! b s pc k)))
+              (if (and (not (framed? s k)) (joins? s pc x y))
+                  (let [given (used-up? s k (- (.height s) 1)) r (join! b s pc k (place-of-stack s 0) given) z (pop-val! b s)]
+                    (when given (put-val! s k (val NONE (cir/none))))
+                    (assign! b s k r)
+                    (let-go! b s z)
+                    ON)
+                  (variable-by-first! b s pc k))))
       (= o op/NEG)
         (let [k (place-of-stack s 0) x (look! b s k)]
           (cond (= (.type x) DOUBLE) (do (pop-val! b s) (push-val! s (val DOUBLE (cir/op1! f cop/OP-FNEG cop/T-F64 (.v x) 0 0))) ON)

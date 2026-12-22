@@ -429,6 +429,7 @@
           (at! b slow)
           (note! b site OTHER)
           (ask! b F-ADD-LOC pc h [(const! b n)])
+          (note-kind! b fun pc (kind! b (.vars b) at))
           (br! b done)
           (at! b done))
       (or (= o op/NEG) (or (= o op/PLUS) (= o op/NOT))) (ask! b F-UNARY pc h [(const! b o)])

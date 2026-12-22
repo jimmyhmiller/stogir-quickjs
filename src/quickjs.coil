@@ -136,9 +136,11 @@
 (const F-RESUME 41)
 (const F-CREATE 42)
 (const F-EXTEND 43)
-(const FUNCTIONS 44)
+(const F-APPEND 44)
+(const F-SHARE 45)
+(const FUNCTIONS 46)
 (defn function-name [(k i64)] (-> String)
-  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend"] (slice String))] (get names k)))
+  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend" "qjs-append" "qjs-share"] (slice String))] (get names k)))
 (defn function-at [(k i64)] (-> u64) (load (index (.functions (get tables)) k)))
 
 ;;; The kinds of values. One that is counted has a kind below 0.
@@ -238,6 +240,12 @@
 ;;; Whether a shape is one that objects share: it stays as it is while more than one has it. Any other
 ;;; is changed in place, and is its object's alone.
 (defn shared? [(s u64)] (-> bool) (!= (& (half-of s (known SHAPE-HASHED)) 1) 0))
+;;; The shape of object `o`, made one that objects share if that can be: it is about to be gone by.
+(defn shape-to-know [(rt u64) (o u64)] (-> u64)
+  (when (not (shared? (pointer-of o (known O-SHAPE))))
+    (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64] i32) (p/cast (ptr i8) (function-at F-SHARE)))] (go rt o)))
+  (pointer-of o (known O-SHAPE)))
+(defn runtime-of [(st u64)] (-> u64) (pointer-of (pointer-of st (known ST-CTX)) (known CTX-RT)))
 ;;; Where shape `s` has property `atom`: its number, or -1; and its flags.
 (const FLAG-WRITABLE 2)
 (const FLAG-LENGTH 8)

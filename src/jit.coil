@@ -41,8 +41,8 @@
 (defn used :cc (cc/NativeCc::C) [(t (ptr tier/Tiers)) (f (ptr tier/Function)) (pc i64)] (-> u64) (tier/used! t f (place-from pc)))
 
 ;;; Where an object of the shape that `o` has now finds `atom`, if that is a plain value.
-(defn note-property! [(f (ptr Fn)) (s (ptr Site)) (o u64) (atom i64)] (-> void)
-  (let [shape (pointer-of o (known O-SHAPE)) none (p/cast (ptr Chain) 0)]
+(defn note-property! [(rt u64) (f (ptr Fn)) (s (ptr Site)) (o u64) (atom i64)] (-> void)
+  (let [shape (shape-to-know rt o) none (p/cast (ptr Chain) 0)]
     (when (not (known-shape? s shape))
       (let [at (place-of shape atom)]
         (cond
@@ -51,7 +51,7 @@
           ; An array of numbers does not look further for these.
           (or (= atom (known ATOM-NAN)) (= atom (known ATOM-INFINITY))) (set! (.many s) 1)
           :else
-            (let [c (chain-to! f shape atom)
+            (let [c (chain-to! rt f shape atom)
                   has (if (= (p/cast i64 c) 0) (: 0 u64) (last-shape c))
                   there (if (= has 0) -1 (place-of has atom))]
               (if (and (>= there 0) (= (& (flags-of has there) FLAG-KIND) 0))
@@ -62,14 +62,14 @@
 
 (defn get-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (keep i64) (f (ptr Fn))] (-> i64)
   (let [o (object-at sp 0) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at (if (= keep 1) F-GET-FIELD2 F-GET-FIELD))))]
-    (if (= o 0) (store! (index (field s seen) OTHER) (: 1 u8)) (note-property! f s o atom))
+    (if (= o 0) (store! (index (field s seen) OTHER) (: 1 u8)) (when (= (.many s) 0) (note-property! (runtime-of st) f s o atom)))
     (cast i64 (go st sp atom))))
 (defn put-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
   (let [o (object-at sp 1) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at F-PUT-FIELD)))]
     (if (= o 0)
         (do (store! (index (field s seen) OTHER) (: 1 u8)) (cast i64 (go st sp atom)))
         ; Only what is there and may be written: the length of an array does more.
-        (let [shape (pointer-of o (known O-SHAPE)) at (place-of shape atom) none (p/cast (ptr Chain) 0)]
+        (let [rt (runtime-of st) shape (if (= (.many s) 0) (shape-to-know rt o) (pointer-of o (known O-SHAPE))) at (place-of shape atom) none (p/cast (ptr Chain) 0)]
           (cond
             (or (known-shape? s shape) (!= (.many s) 0)) (cast i64 (go st sp atom))
             (or (not (shared? shape)) (= (kinds s) KINDS)) (do (set! (.many s) 1) (cast i64 (go st sp atom)))
@@ -82,7 +82,7 @@
             (!= (short-of o (known O-CLASS)) (known CLASS-OBJECT)) (do (set! (.many s) 1) (cast i64 (go st sp atom)))
             :else
               ; It gets the property, unless something it inherits has a say in that.
-              (let [c (chain-to! f shape atom)]
+              (let [c (chain-to! rt f shape atom)]
                 (pin! f shape SHAPE)
                 ; The instruction lets go of the object.
                 (store! (count-of o) (+ (load (count-of o)) (: 1 i32)))

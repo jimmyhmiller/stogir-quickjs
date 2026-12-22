@@ -16,10 +16,10 @@ index 1ae07cb..ee6f7ba 100644
          message(FATAL_ERROR "QJS_FREERTOS: add FreeRTOS before QuickJS")
 diff --git a/quickjs-jit.h b/quickjs-jit.h
 new file mode 100644
-index 0000000..78ecdb8
+index 0000000..4bbe5f6
 --- /dev/null
 +++ b/quickjs-jit.h
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,564 @@
 +/*
 + * What a compiler outside of quickjs.c needs of it (QJS_JIT). Included at the
 + * end of quickjs.c, as nearly all of it is private to that file.
@@ -346,6 +346,26 @@ index 0000000..78ecdb8
 +    return js_binary_arith_slow(st->ctx, sp, op);
 +}
 +static int js_jit_add(JSJitState *st, JSValue *sp) { return js_add_slow(st->ctx, sp); }
++/* a and b as one flat string; what a caller gives up of `a` is used if it can be. NULL if that is
++   not how it is done or there is no memory: nothing has changed then, and nothing is thrown. */
++static void *js_jit_append(JSContext *ctx, JSString *a, JSString *b, int64_t given)
++{
++    JSValue r;
++    if (a->len > JS_STRING_ROPE_SHORT2_LEN || b->len > JS_STRING_ROPE_SHORT_LEN)
++        return NULL;
++    /* the same as JS_ConcatString2 asks for: it cannot fail then */
++    if (given && JS_REF_COUNT(a) == 1 && a->atom_type == 0 && a->is_wide_char == b->is_wide_char
++    &&  js_malloc_usable_size(ctx, a) >= sizeof(*a) + ((a->len + b->len) << a->is_wide_char) + 1)
++        return JS_VALUE_GET_PTR(JS_ConcatString2(ctx, JS_MKPTR(JS_TAG_STRING, a), js_dup(JS_MKPTR(JS_TAG_STRING, b))));
++    r = JS_ConcatString1(ctx, a, b);
++    if (JS_IsException(r)) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return NULL;
++    }
++    if (given)
++        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, a));
++    return JS_VALUE_GET_PTR(r);
++}
 +static int js_jit_logic(JSJitState *st, JSValue *sp, int op)
 +{
 +    if (op == OP_shr)
@@ -454,6 +474,23 @@ index 0000000..78ecdb8
 +    return 0;
 +}
 +
++/* A shape that is one object's alone is changed in place, one in the table is not while it is held
++   by others too. Puts the object's in the table, so that it can be gone by. */
++static void js_jit_share(JSRuntime *rt, JSObject *p)
++{
++    JSShape *sh = p->shape;
++    uint32_t h;
++    int i;
++    if (sh->is_hashed || JS_REF_COUNT(sh) != 1 || sh->deleted_prop_count != 0)
++        return;
++    h = shape_initial_hash(sh->proto);
++    for (i = 0; i < sh->prop_count; i++)
++        h = shape_hash(rt, h, get_shape_prop(sh)[i].atom, get_shape_prop(sh)[i].flags);
++    sh->hash = h;
++    sh->is_hashed = true;
++    js_shape_hash_link(rt, sh);
++}
++
 +/* In the order of the names in src/quickjs.coil. */
 +static void *const js_jit_functions[] = {
 +    js_jit_call, js_jit_call_method, js_jit_construct, js_jit_array_from,
@@ -466,6 +503,7 @@ index 0000000..78ecdb8
 +    js_jit_iterate, js_jit_close_loc, js_jit_poll, js_jit_free_value,
 +    js_jit_free_shape, js_jit_global, js_jit_pow, fmod,
 +    js_jit_invoke, js_jit_invoke_new, js_jit_truth, js_jit_resume, js_jit_create, js_jit_extend,
++    js_jit_append, js_jit_share,
 +};
 +
 +#define AT(type, field) offsetof(type, field)

@@ -72,6 +72,9 @@ class G:
             if q<.85: o.append(f'{ind}}} catch ({e}) {{ out(say({e}));'); s.body(d,sc,infun,ind)
             if q>=.7: o.append(f'{ind}}} finally {{'); s.body(d,sc,False,ind)
             o.append(ind+'}')
+        elif k<.83:
+            v=s.name('s'); w=r.choice(['"ab"','"x"','"\\u1234"',v]); o.append(f'{ind}let {v} = {r.choice([chr(34)*2,chr(34)+"q"+chr(34)])};'); sc.append(v)
+            o.append(f'{ind}for (let i = 0; i < {r.choice([5,9,30])}; i++) {{ {r.choice([f"{v} = {v} + {w}",f"{v} += {w}",f"g1 = {v}; {v} = {v} + {w}",f"{v} = {v} + {w} + {s.num(1,sc)}"])}; if ({v}.length > 200) break; }} out({v}.length + {v}.slice(-9));')
         elif k<.85: o.append(f'{ind}out({s.expr(2,sc)});')
         elif k<.9 and infun: o.append(f'{ind}if ({s.expr(2,sc)}) return {s.num(2,sc)};')
         elif k<.95 and d>0 and sc:

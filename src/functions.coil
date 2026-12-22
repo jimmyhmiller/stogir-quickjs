@@ -223,10 +223,10 @@
 
 ;;; From what an object of `shape` inherits up to what has `atom`, or if none has all of it; none if that
 ;;; may change unnoticed or is long.
-(defn chain-to! [(f (ptr Fn)) (shape u64) (atom i64)] (-> (ptr Chain))
+(defn chain-to! [(rt u64) (f (ptr Fn)) (shape u64) (atom i64)] (-> (ptr Chain))
   (let [c (zeros [Chain] 1) (mut at) (pointer-of shape (known SHAPE-PROTO)) (mut good) true]
     (while (and good (!= at 0))
-      (let [n (.length c) has (pointer-of at (known O-SHAPE))]
+      (let [n (.length c) has (shape-to-know rt at)]
         (if (or (= n LINKS) (not (shared? has)))
             (set! good false)
             (do (set! (index (field c objects) n) at)
