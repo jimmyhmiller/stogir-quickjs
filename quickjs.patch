@@ -16,10 +16,10 @@ index 1ae07cb..ee6f7ba 100644
          message(FATAL_ERROR "QJS_FREERTOS: add FreeRTOS before QuickJS")
 diff --git a/quickjs-jit.h b/quickjs-jit.h
 new file mode 100644
-index 0000000..d8c3f12
+index 0000000..dbdb89f
 --- /dev/null
 +++ b/quickjs-jit.h
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,780 @@
 +/*
 + * What a compiler outside of quickjs.c needs of it (QJS_JIT). Included at the
 + * end of quickjs.c, as nearly all of it is private to that file.
@@ -444,8 +444,31 @@ index 0000000..d8c3f12
 +    case OP_for_in_start: return js_for_in_start(st->ctx, sp);
 +    case OP_for_in_next: return js_for_in_next(st->ctx, sp);
 +    case OP_for_of_start: return js_for_of_start(st->ctx, sp, false);
++    case OP_iterator_close:
++        /* what is thrown is not caught here */
++        sp[-1] = JS_UNDEFINED;
++        JS_FreeValue(st->ctx, sp[-2]);
++        sp[-2] = JS_UNDEFINED;
++        if (JS_IsUndefined(sp[-3]))
++            return 0;
++        if (JS_IteratorClose(st->ctx, sp[-3], false))
++            return -1;
++        JS_FreeValue(st->ctx, sp[-3]);
++        sp[-3] = JS_UNDEFINED;
++        return 0;
 +    default: return js_for_of_next(st->ctx, sp, -3 - depth);
 +    }
++}
++/* The same for whoever keeps the values. */
++static int js_jit_iterator_close(JSJitState *st, JSValue *sp) { return JS_IteratorClose(st->ctx, sp[-3], false); }
++/* An iterator of an array is at the end, as js_for_of_next leaves it. */
++static void js_jit_iterator_done(JSContext *ctx, JSObject *p)
++{
++    JSArrayIteratorData *it = p->u.array_iterator_data;
++    JSValue obj = it->obj;
++    it->obj = JS_UNDEFINED;
++    JS_FreeValue(ctx, obj);
++    JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, p));
 +}
 +static void js_jit_close_loc(JSJitState *st, JSValue *sp, int idx)
 +{
@@ -565,6 +588,107 @@ index 0000000..d8c3f12
 +    js_shape_hash_link(rt, sh);
 +}
 +
++/* What better code may do itself for a function of QuickJS's: 1 or 2 for one of so many doubles that
++   gives a double, 3 if js_jit_quick knows it, or 0. That knows these too: 4 is charCodeAt, 5 push, 6 pop. */
++static bool js_jit_is(JSObject *p, void *function)
++{
++    return (void *)p->u.cfunc.c_function.generic == function;
++}
++static int js_jit_builtin(JSObject *p)
++{
++    void *const quick[] = { js_array_push, js_array_pop, js_string_charCodeAt, js_map_get, js_map_has, js_map_set, js_map_delete,
++                            js_math_min_max, js_math_random, js_math_imul, js_string_fromCharCode };
++    size_t i;
++    if (p->class_id != JS_CLASS_C_FUNCTION)
++        return 0;
++    if (p->u.cfunc.cproto == JS_CFUNC_f_f)
++        return 1;
++    if (p->u.cfunc.cproto == JS_CFUNC_f_f_f)
++        return 2;
++    if (js_jit_is(p, js_string_charCodeAt))
++        return 4;
++    if (js_jit_is(p, js_array_push))
++        return p->u.cfunc.magic ? 3 : 5;
++    if (js_jit_is(p, js_array_pop))
++        return p->u.cfunc.magic ? 3 : 6;
++    for (i = 0; i < countof(quick); i++)
++        if (js_jit_is(p, quick[i]))
++            return 3;
++    return 0;
++}
++/* A rope as a flat string, that is the rope's from then on; NULL if there is no memory. */
++static JSString *js_jit_flat(JSContext *ctx, JSStringRope *r)
++{
++    JSValue rope = JS_MKPTR(JS_TAG_STRING_ROPE, r), flat;
++    js_dup(rope);
++    flat = js_linearize_string_rope(ctx, rope);
++    if (JS_IsException(flat)) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        js_free_value_rt(ctx->rt, rope);
++        return NULL;
++    }
++    JS_FreeValue(ctx, flat);
++    JS_FreeValue(ctx, rope);
++    return JS_VALUE_GET_STRING(r->left);
++}
++static int js_jit_char(JSString *p, int64_t i) { return string_get(p, i); }
++/* Whether 'p' is an array whose elements are all there is to it, as in the fast way of js_array_push. */
++static bool js_jit_simple_array(JSContext *ctx, JSValueConst v)
++{
++    JSObject *p;
++    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
++        return false;
++    p = JS_VALUE_GET_OBJ(v);
++    return p->class_id == JS_CLASS_ARRAY && p->fast_array && p->extensible
++        && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) && ctx->std_array_prototype
++        && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)
++        && (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) == p->u.array.count;
++}
++/* Calls the function 'p' where that is simple: none of the program's code runs and nobody looks at the
++   frames. 0 if it is not: nothing has happened then. Below 0 if there is no memory. */
++static int js_jit_quick(JSContext *ctx, JSObject *p, JSValueConst *this_val, JSValueConst *argv, int64_t argc, JSValue *to)
++{
++    int magic = p->u.cfunc.magic;
++    int64_t i;
++    if (js_jit_is(p, js_array_push)) {
++        if (magic || !js_jit_simple_array(ctx, *this_val) || argc > 64
++        ||  JS_VALUE_GET_OBJ(*this_val)->u.array.count > INT32_MAX - 64)
++            return 0;
++        *to = js_array_push(ctx, *this_val, argc, argv, 0);
++    } else if (js_jit_is(p, js_array_pop)) {
++        if (!js_jit_simple_array(ctx, *this_val))
++            return 0;
++        *to = js_array_pop(ctx, *this_val, 0, NULL, magic);
++    } else if (js_jit_is(p, js_string_charCodeAt)) {
++        if (argc < 1 || JS_VALUE_GET_TAG(*this_val) != JS_TAG_STRING || JS_VALUE_GET_TAG(argv[0]) != JS_TAG_INT)
++            return 0;
++        *to = js_string_charCodeAt(ctx, *this_val, 1, argv);
++    } else if (js_jit_is(p, js_map_get) || js_jit_is(p, js_map_has) || js_jit_is(p, js_map_set) || js_jit_is(p, js_map_delete)) {
++        /* not the weak ones */
++        if (JS_VALUE_GET_TAG(*this_val) != JS_TAG_OBJECT || (magic != 0 && magic != MAGIC_SET)
++        ||  JS_VALUE_GET_OBJ(*this_val)->class_id != JS_CLASS_MAP + magic
++        ||  argc < 1 + (js_jit_is(p, js_map_set) && magic == 0))
++            return 0;
++        *to = p->u.cfunc.c_function.generic_magic(ctx, *this_val, argc, argv, magic);
++    } else if (js_jit_is(p, js_math_min_max) || js_jit_is(p, js_math_imul) || js_jit_is(p, js_string_fromCharCode)) {
++        bool whole = !js_jit_is(p, js_math_min_max);
++        if (argc < 1 + js_jit_is(p, js_math_imul))
++            return 0;
++        for (i = 0; i < argc; i++)
++            if (JS_VALUE_GET_TAG(argv[i]) != JS_TAG_INT && (whole || !JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(argv[i]))))
++                return 0;
++        if (whole)
++            *to = p->u.cfunc.c_function.generic(ctx, JS_UNDEFINED, argc, argv);
++        else
++            *to = js_math_min_max(ctx, JS_UNDEFINED, argc, argv, magic);
++    } else if (js_jit_is(p, js_math_random)) {
++        *to = js_math_random(ctx, JS_UNDEFINED, 0, NULL);
++    } else {
++        return 0;
++    }
++    return JS_IsException(*to) ? -1 : 1;
++}
++
 +/* In the order of the names in src/quickjs.coil. */
 +static void *const js_jit_functions[] = {
 +    js_jit_call, js_jit_call_method, js_jit_construct, js_jit_array_from,
@@ -578,6 +702,8 @@ index 0000000..d8c3f12
 +    js_jit_free_shape, js_jit_global, js_jit_pow, fmod,
 +    js_jit_invoke, js_jit_invoke_new, js_jit_truth, js_jit_resume, js_jit_create, js_jit_extend,
 +    js_jit_append, js_jit_share, js_jit_closure_shape, js_jit_new, js_jit_new_shape,
++    js_jit_builtin, js_jit_quick, js_jit_flat, js_jit_char,
++    js_jit_iterator_close, js_jit_iterator_done, js_array_iterator_next,
 +};
 +
 +#define AT(type, field) offsetof(type, field)
@@ -610,6 +736,11 @@ index 0000000..d8c3f12
 +    JS_CLASS_OBJECT, JS_ATOM_NaN, JS_ATOM_Infinity,
 +    AT(JSStackFrame, cur_gc_obj), AT(JSStackFrame, var_ref_count), AT(JSStackFrame, arg_buf), AT(JSStackFrame, var_buf),
 +    AT(JSRuntime, stack_limit), AT(JSRuntime, jit), AT(JSObject, u.func.home_object),
++    AT(JSContext, global_var_obj), AT(JSObject, u.cfunc.c_function),
++    AT(JSContext, class_proto), JS_CLASS_STRING * sizeof(JSValue), AT(JSStringRope, left), AT(JSStringRope, right), sizeof(JSString),
++    AT(JSContext, array_shape), 0 /* std_array_prototype */, 0 /* the bit of fast_array */, AT(JSObject, u.array.u1.size),
++    JS_CLASS_ARRAY_ITERATOR, AT(JSObject, u.array_iterator_data), AT(JSArrayIteratorData, obj), AT(JSArrayIteratorData, kind), AT(JSArrayIteratorData, idx),
++    0 /* the bit of std_array_prototype */,
 +};
 +#undef AT
 +
@@ -627,7 +758,13 @@ index 0000000..d8c3f12
 +                      countof(js_jit_layout), countof(js_jit_functions) };
 +    const char *uses = getenv("QJS_JIT_USES");
 +    JSObject o;
++    static JSContext c;
 +    size_t i;
++    c.std_array_prototype = true;
++    for (i = 0; !((uint8_t *)&c)[i]; i++)
++        continue;
++    js_jit_layout[81] = i;
++    js_jit_layout[89] = ((uint8_t *)&c)[i];
 +    memset(&o, 0, sizeof(o));
 +    o.is_HTMLDDA = 1;
 +    for (i = 0; !((uint8_t *)&o)[i]; i++)
@@ -640,6 +777,11 @@ index 0000000..d8c3f12
 +        continue;
 +    js_jit_layout[61] = i;
 +    js_jit_layout[62] = ((uint8_t *)&o)[i];
++    memset(&o, 0, sizeof(o));
++    o.fast_array = 1;
++    js_jit_layout[82] = ((uint8_t *)&o)[js_jit_layout[61]];
++    if (!js_jit_layout[82])
++        abort(); /* they are to be in one byte */
 +    if (getenv("QJS_NO_JIT"))
 +        return;
 +    rt->jit = stogir_js_start(rt, &t);

@@ -34,11 +34,15 @@
    (got i64)                 ; the kinds of what it gave: bit 9 + the kind of each
    (shapes (array u64 KINDS)) (places (array i64 KINDS)) (chains (array u64 KINDS)) (afters (array u64 KINDS))
    (callees (array u64 KINDS)) ; the bytecodes called; `many` if others were too
+   (builtin u64)             ; or the one function of QuickJS's, if better code can do that itself,
+   (how i64)                 ; as js_jit_builtin says
+   (texts i64)               ; what had the property was a string: 1, with the prototype in shapes, or 2 for its length
    (many i64)])              ; there was more than there is room for
 
 ;;; How many different functions of bytecode were called.
 (defn called [(s (ptr Site))] (-> i64)
   (let [(mut n) 0] (while (and (< n KINDS) (!= (load (index (field s callees) n)) 0)) (set! n (+ n 1))) n))
+(defn chain-of [(site (ptr Site)) (i i64)] (-> (ptr Chain)) (p/cast (ptr Chain) (load (index (field site chains) i))))
 ;;; Objects that inherit each from the next, with the shapes they had.
 (const LINKS 8)
 (defstruct Chain [(length i64) (objects (array u64 LINKS)) (shapes (array u64 LINKS))])
@@ -224,8 +228,10 @@
 
 ;;; From what an object of `shape` inherits up to what has `atom`, or if none has all of it; none if that
 ;;; may change unnoticed or is long.
-(defn chain-to! [(rt u64) (f (ptr Fn)) (shape u64) (atom i64)] (-> (ptr Chain))
-  (let [c (zeros [Chain] 1) (mut at) (pointer-of shape (known SHAPE-PROTO)) (mut good) true]
+(defn chain-to! [(rt u64) (f (ptr Fn)) (shape u64) (atom i64)] (-> (ptr Chain)) (chain-from! rt f (pointer-of shape (known SHAPE-PROTO)) atom))
+;;; The same from object `from` on.
+(defn chain-from! [(rt u64) (f (ptr Fn)) (from u64) (atom i64)] (-> (ptr Chain))
+  (let [c (zeros [Chain] 1) (mut at) from (mut good) true]
     (while (and good (!= at 0))
       (let [n (.length c) has (shape-to-know rt at)]
         (if (or (= n LINKS) (not (shared? has)))

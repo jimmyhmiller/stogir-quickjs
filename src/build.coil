@@ -13,7 +13,7 @@
 (import "js.opcodes" :as op)
 
 ;;; The functions of this compiler that its code calls.
-(defstruct Own [(used u32) (get-field u32) (put-field u32) (define-field u32) (closure u32) (call u32) (call-method u32) (construct u32) (go-on u32) (invoke u32) (invoke-new u32)])
+(defstruct Own [(used u32) (get-field u32) (put-field u32) (define-field u32) (closure u32) (get-var u32) (call u32) (call-method u32) (construct u32) (go-on u32) (invoke u32) (invoke-new u32)])
 
 (defstruct Build
   [(f (ptr cir/Func)) (fn (ptr Fn)) (version (ptr tier/Version)) (symbols (ptr u32)) (own Own) (tiers i64)

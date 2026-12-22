@@ -365,7 +365,7 @@
       (= o op/PUT-VAR-REF-CHECK) (let [at (captured-value! b n)] (odd-if! b (uninitialized? b at 0) pc h) (set-value! b at 0 h false))
       (= o op/PUT-VAR-REF-CHECK-INIT) (let [at (captured-value! b n)] (odd-if! b (initialized? b at 0) pc h) (set-value! b at 0 h false))
       (= o op/CLOSE-LOC) (do (ask-for! b F-CLOSE-LOC pc h [(const! b n)]) (do))
-      (or (= o op/GET-VAR) (= o op/GET-VAR-UNDEF)) (ask! b F-GET-VAR pc h [(const! b n) (const! b (- o op/GET-VAR-UNDEF))])
+      (or (= o op/GET-VAR) (= o op/GET-VAR-UNDEF)) (thrown-if! b (compare b cir/P-SLT (own! b (.get-var (.own b)) pc h [(const! b n) (const! b (- o op/GET-VAR-UNDEF)) (address! b site) (address! b (.fn b))]) (const! b 0)) pc h)
       (or (= o op/PUT-VAR) (= o op/PUT-VAR-INIT)) (ask! b F-PUT-VAR pc h [(const! b n) (const! b (- o op/PUT-VAR))])
 
       (= o op/GET-FIELD) (get-field! b pc h n false)
@@ -444,7 +444,13 @@
           (put! b s (on-stack h 0) c (const! b BOOL)))
       (or (= o op/FOR-IN-START) (= o op/FOR-IN-NEXT)) (ask! b F-ITERATE pc h [(const! b o) (const! b 0)])
       (= o op/FOR-OF-START) (do (ask! b F-ITERATE pc h [(const! b o) (const! b 0)]) (put! b s (on-stack h -2) (const! b 0) (const! b CATCH)))
-      (= o op/FOR-OF-NEXT) (ask! b F-ITERATE pc h [(const! b o) (const! b n)])
+      (or (= o op/FOR-OF-NEXT) (= o op/ITERATOR-CLOSE)) (ask! b F-ITERATE pc h [(const! b o) (const! b n)])
+      ; What is above the place that is caught at goes, and that gets the result.
+      (and (= o op/NIP-CATCH) (> (height-at fun next) 0))
+        (let [to (- (height-at fun next) 1) at (- h 1) v (load! b s (* 16 at)) k (kind! b s (+ (* 16 at) 0))]
+          (put! b s (* 16 at) (const! b 0) (const! b UNDEFINED))
+          (for [i (range (+ to 1) at)] (free-value! b (load! b s (* 16 i)) (kind! b s (* 16 i))))
+          (put! b s (* 16 to) v k))
       (= o op/NOP) (do)
       :else (do (leave! b INTERPRET pc h) (set! on false)))
     on))

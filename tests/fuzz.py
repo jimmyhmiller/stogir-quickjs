@@ -19,7 +19,7 @@ class G:
         if k<.55: return f'({s.num(d-1,sc)} {r.choice("+ - * / + - % & | ^ << >> >>> +".split())} {s.num(d-1,sc)})'
         if k<.62: return f'({r.choice(["-","~","+"])}{s.num(d-1,sc)})'
         if k<.7: return f'{r.choice(["arr","ds"])}[{s.num(d-1,sc)}]'
-        if k<.75: return f'Math.{r.choice(["floor","abs","sqrt"])}({s.num(d-1,sc)})'
+        if k<.75: return r.choice([f'Math.{r.choice(["floor","abs","sqrt","round"])}({s.num(d-1,sc)})',f'Math.{r.choice(["max","min","pow"])}({s.num(d-1,sc)}, {s.num(d-1,sc)})',f'txt.charCodeAt({s.num(d-1,sc)})','txt.length',f'map.get({s.num(d-1,sc)})'])
         return s.expr(d-1,sc)
     def args(s,a,d,sc): return ', '.join(s.num(d-1,sc) for _ in range(max(0,a+s.r.choice([0,0,0,0,-1,1]))))
     def expr(s,d,sc):
@@ -56,7 +56,7 @@ class G:
                 q=r.random(); o.append(f'{ind}{v}{r.choice(["++","--"])};' if q<.15 else f'{ind}{v} {r.choice(["+=","-=","*=","|=","+="])} {s.num(1,sc)};' if q<.4 else f'{ind}{v} = {s.num(2,sc) if q<.95 else s.expr(2,sc)};')
         elif k<.46: o.append(f'{ind}{r.choice(["g1","g2"])} = {s.num(2,sc)};')
         elif k<.54: o.append(f'{ind}{s.obj()}.{r.choice("xyzwuv")} {r.choice(["=","=","="," +="])} {s.expr(2,sc)};')
-        elif k<.6: o.append(f'{ind}{r.choice([f"arr[{s.num(1,sc)} & 15] = {s.num(2,sc)}",f"ds[{s.num(1,sc)} & 7] = {s.num(2,sc)}",f"if (arr.length < 40) arr.push({s.expr(1,sc)})","arr.pop()"])};')
+        elif k<.6: o.append(f'{ind}{r.choice([f"arr[{s.num(1,sc)} & 15] = {s.num(2,sc)}",f"ds[{s.num(1,sc)} & 7] = {s.num(2,sc)}",f"if (arr.length < 40) arr.push({s.expr(1,sc)})","arr.pop()",f"map.set({s.num(1,sc)}, {s.expr(1,sc)})",'txt = txt.length > 60 ? "z" : txt + '+s.r.choice(['"q"','"\\u4321"','txt','g1'])])};')
         elif k<.68 and d>0:
             o.append(f'{ind}if ({s.expr(2,sc)}) {{'); s.body(d,sc,infun,ind)
             if r.random()<.5: o.append(f'{ind}}} else {{'); s.body(d,sc,infun,ind)
@@ -92,7 +92,7 @@ class G:
 function say(e) { return e instanceof Error ? e.name + ":" + e.message + "@" + String(e.stack).split("\\n").length : "threw " + typeof e; }
 function out(x) { if (lines++ < 3000) { let t; try { t = typeof x === "object" && x !== null ? "obj " + Object.keys(x).join() : typeof x === "function" ? "fn" : Object.is(x, -0) ? "-0" : typeof x + String(x).slice(0, 60); } catch (e) { t = "?"; } console.log(t); } }
 function* gen(n) { for (let i = 0; i < n; i++) yield i * 1.5; }
-let g1 = 1, g2 = 2, o1, o2, o3, h1 = q => q, arr = [1, 2, 3, 4.5, 6], ds = new Float64Array(8);''')
+let g1 = 1, g2 = 2, o1, o2, o3, h1 = q => q, arr = [1, 2, 3, 4.5, 6], ds = new Float64Array(8); let txt = "abcd", map = new Map();''')
         for c in range(1,4):
             sup=c>1 and r.random()<.7; o.append(f'class K{c}{f" extends K{c-1}" if sup else ""} {{')
             o.append(f'  constructor(a) {{ {"super(a); " if sup else ""}this.x = a; '+('this.y = 1; this.z = 2;' if r.random()<.6 else 'this.z = a; this.y = 3;')+' }')
