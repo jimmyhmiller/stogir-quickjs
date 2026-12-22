@@ -16,10 +16,10 @@ index 1ae07cb..ee6f7ba 100644
          message(FATAL_ERROR "QJS_FREERTOS: add FreeRTOS before QuickJS")
 diff --git a/quickjs-jit.h b/quickjs-jit.h
 new file mode 100644
-index 0000000..2eaee6e
+index 0000000..78ecdb8
 --- /dev/null
 +++ b/quickjs-jit.h
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,526 @@
 +/*
 + * What a compiler outside of quickjs.c needs of it (QJS_JIT). Included at the
 + * end of quickjs.c, as nearly all of it is private to that file.
@@ -497,7 +497,7 @@ index 0000000..2eaee6e
 +    0, 0, /* where it says that an object may get properties, and which bit: js_jit_start */
 +    JS_CLASS_OBJECT, JS_ATOM_NaN, JS_ATOM_Infinity,
 +    AT(JSStackFrame, cur_gc_obj), AT(JSStackFrame, var_ref_count), AT(JSStackFrame, arg_buf), AT(JSStackFrame, var_buf),
-+    AT(JSRuntime, stack_limit),
++    AT(JSRuntime, stack_limit), AT(JSRuntime, jit), AT(JSObject, u.func.home_object),
 +};
 +#undef AT
 +
@@ -511,7 +511,8 @@ index 0000000..2eaee6e
 +
 +static void js_jit_start(JSRuntime *rt)
 +{
-+    JSJitTables t = { js_jit_functions, js_jit_layout, opcode_info, js_jit_captured };
++    JSJitTables t = { js_jit_functions, js_jit_layout, opcode_info, js_jit_captured,
++                      countof(js_jit_layout), countof(js_jit_functions) };
 +    const char *uses = getenv("QJS_JIT_USES");
 +    JSObject o;
 +    size_t i;
@@ -546,10 +547,10 @@ index 0000000..2eaee6e
 +    return stogir_js_run(st->ctx->rt->jit, b->jit, st);
 +}
 diff --git a/quickjs.c b/quickjs.c
-index 52292ce..8c0fdbe 100644
+index 52292ce..3171524 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -330,6 +330,25 @@ typedef struct JSClass {
+@@ -330,6 +330,26 @@ typedef struct JSClass {
      const JSClassExoticMethods *exotic;
  } JSClass;
  
@@ -562,6 +563,7 @@ index 52292ce..8c0fdbe 100644
 +    const int64_t *layout;
 +    const void *opcodes;
 +    int (*captured)(struct JSFunctionBytecode *b, int idx);
++    int64_t layouts, functions_count; /* how long the first two are */
 +} JSJitTables;
 +void *stogir_js_start(JSRuntime *rt, const JSJitTables *tables);
 +void stogir_js_stop(void *jit);
@@ -575,7 +577,7 @@ index 52292ce..8c0fdbe 100644
  struct JSRuntime {
      JSMallocFunctions mf;
      JSMallocState malloc_state;
-@@ -435,6 +454,10 @@ struct JSRuntime {
+@@ -435,6 +455,10 @@ struct JSRuntime {
      void *user_opaque;
      void *libc_opaque;
      JSRuntimeFinalizerState *finalizers;
@@ -586,7 +588,7 @@ index 52292ce..8c0fdbe 100644
  };
  
  typedef struct JSStackFrame {
-@@ -897,6 +920,10 @@ typedef struct JSFunctionBytecode {
+@@ -897,6 +921,10 @@ typedef struct JSFunctionBytecode {
      int pc2line_len;
      uint8_t *pc2line_buf;
      char *source;
@@ -597,7 +599,7 @@ index 52292ce..8c0fdbe 100644
  } JSFunctionBytecode;
  
  typedef struct JSBoundFunction {
-@@ -2458,6 +2485,10 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+@@ -2458,6 +2486,10 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
  
      rt->current_exception = JS_UNINITIALIZED;
  
@@ -608,7 +610,7 @@ index 52292ce..8c0fdbe 100644
      return rt;
   fail:
      JS_FreeRuntime(rt);
-@@ -2879,6 +2910,11 @@ void JS_FreeRuntime(JSRuntime *rt)
+@@ -2879,6 +2911,11 @@ void JS_FreeRuntime(JSRuntime *rt)
  #endif
  
      assert(list_empty(&rt->gc_obj_list));
@@ -620,7 +622,7 @@ index 52292ce..8c0fdbe 100644
  
      /* free the classes */
      for(i = 0; i < rt->class_count; i++) {
-@@ -7668,6 +7704,10 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+@@ -7668,6 +7705,10 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
              }
              if (b->realm)
                  mark_func(rt, &b->realm->header);
@@ -631,7 +633,7 @@ index 52292ce..8c0fdbe 100644
          }
          break;
      case JS_GC_OBJ_TYPE_VAR_REF:
-@@ -18441,6 +18481,65 @@ static bool needs_backtrace(JSValue exc)
+@@ -18441,6 +18482,65 @@ static bool needs_backtrace(JSValue exc)
  }
  
  /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
@@ -697,7 +699,7 @@ index 52292ce..8c0fdbe 100644
  static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                 JSValueConst this_obj, JSValueConst new_target,
                                 int argc, JSValueConst *argv, int flags)
-@@ -18455,6 +18554,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18455,6 +18555,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
      JSValue *local_buf, *stack_buf, *var_buf, *arg_buf, *sp, ret_val, *pval;
      JSVarRef **var_refs;
      size_t alloca_size;
@@ -705,7 +707,7 @@ index 52292ce..8c0fdbe 100644
  
  #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_STEP
  #define DUMP_BYTECODE_OR_DONT(pc) \
-@@ -18578,6 +18678,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18578,6 +18679,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
          print_func_name(b);
  #endif
  
@@ -714,7 +716,7 @@ index 52292ce..8c0fdbe 100644
   restart:
      for(;;) {
          int call_argc;
-@@ -19559,23 +19661,36 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19559,23 +19662,36 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
              BREAK;
  
          CASE(OP_goto):
@@ -760,7 +762,7 @@ index 52292ce..8c0fdbe 100644
                  JSValue op1;
  
                  op1 = sp[-1];
-@@ -19586,16 +19701,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19586,16 +19702,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                      res = JS_ToBoolFree(ctx, op1);
                  }
                  sp--;
@@ -780,7 +782,7 @@ index 52292ce..8c0fdbe 100644
                  JSValue op1;
  
                  op1 = sp[-1];
-@@ -19606,16 +19724,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19606,16 +19725,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                      res = JS_ToBoolFree(ctx, op1);
                  }
                  sp--;
@@ -800,7 +802,7 @@ index 52292ce..8c0fdbe 100644
                  JSValue op1;
  
                  op1 = sp[-1];
-@@ -19626,16 +19747,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19626,16 +19748,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                      res = JS_ToBoolFree(ctx, op1);
                  }
                  sp--;
@@ -820,7 +822,7 @@ index 52292ce..8c0fdbe 100644
                  JSValue op1;
  
                  op1 = sp[-1];
-@@ -19646,11 +19770,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19646,11 +19771,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                      res = JS_ToBoolFree(ctx, op1);
                  }
                  sp--;
@@ -834,7 +836,7 @@ index 52292ce..8c0fdbe 100644
              }
              BREAK;
          CASE(OP_catch):
-@@ -36485,6 +36611,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -36485,6 +36612,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                  /* detect and transform tail calls */
                  int argc;
                  argc = get_u16(bc_buf + pos + 1);
@@ -842,7 +844,7 @@ index 52292ce..8c0fdbe 100644
                  if (code_match(&cc, pos_next, OP_return, -1)) {
                      if (cc.line_num >= 0) line_num = cc.line_num;
                      if (cc.col_num >= 0) col_num = cc.col_num;
-@@ -36494,6 +36621,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -36494,6 +36622,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                                                &line_num, &col_num);
                      break;
                  }
@@ -850,7 +852,7 @@ index 52292ce..8c0fdbe 100644
                  add_pc2line_info(s, bc_out.size, line_num, col_num);
                  put_short_code(&bc_out, op, argc);
                  break;
-@@ -37752,6 +37880,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+@@ -37752,6 +37881,10 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
  {
      int i;
  
@@ -861,7 +863,7 @@ index 52292ce..8c0fdbe 100644
      if (b->byte_code_buf)
          free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
  
-@@ -65805,6 +65937,10 @@ uintptr_t js_std_cmd(int cmd, ...) {
+@@ -65805,6 +65938,10 @@ uintptr_t js_std_cmd(int cmd, ...) {
      return rv;
  }
  

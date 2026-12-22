@@ -13,7 +13,7 @@
 (import "js.opcodes" :as op)
 
 ;;; The functions of this compiler that its code calls.
-(defstruct Own [(used u32) (get-field u32) (put-field u32) (call u32) (call-method u32) (construct u32) (go-on u32)])
+(defstruct Own [(used u32) (get-field u32) (put-field u32) (call u32) (call-method u32) (construct u32) (go-on u32) (invoke u32) (invoke-new u32)])
 
 (defstruct Build
   [(f (ptr cir/Func)) (fn (ptr Fn)) (version (ptr tier/Version)) (symbols (ptr u32)) (own Own) (tiers i64)
@@ -104,7 +104,7 @@
       (free! (mut flags))
       (free! (mut types))
       c)))
-(defn next-of [(b (ptr Build)) (pc i64)] (-> i64) (+ pc (size-of (byte-at (.code (.fn b)) pc))))
+(defn next-of [(b (ptr Build)) (pc i64)] (-> i64) (after (.fn b) pc))
 (defn code-place! [(b (ptr Build)) (pc i64)] (-> u32) (address! b (index (.code (.fn b)) pc)))
 (defn begin-call! [(b (ptr Build)) (from i64)] (-> void)
   (if (= (.better b) 0) (store-to! b (.sf b) (known SF-PC) (code-place! b from)) (let [go (.before b)] (go b from))))

@@ -9,7 +9,7 @@
 
 (defstruct Tables
   [(functions (ptr u64)) (layout (ptr i64)) (opcodes (ptr u8))
-   (captured (fnptr (cc/NativeCc::C) [u64 i64] i64))])
+   (captured (fnptr (cc/NativeCc::C) [u64 i64] i64)) (layouts i64) (many-functions i64)])
 ;;; The same for all of the process.
 (def tables (var-static Tables (zeroed Tables)))
 
@@ -86,6 +86,9 @@
 (const SF-ARGS 68)
 (const SF-VARS 69)
 (const RT-LIMIT 70)
+(const RT-JIT 71)
+(const O-HOME 72)
+(const LAYOUTS 73)
 (defn known :inline (Always) [(k i64)] (-> i64) (load (index (.layout (get tables)) k)))
 
 ;;; In the order of js_jit_functions.

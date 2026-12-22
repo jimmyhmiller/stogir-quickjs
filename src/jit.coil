@@ -11,6 +11,7 @@
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.cc" :as cc)
 (import "coil.primitive" :as p)
+(import "coil.atomic" :as atomic)
 (import "coil.string" :as str)
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as cop)
@@ -96,14 +97,111 @@
 
 (defn note-callee! [(f (ptr Fn)) (s (ptr Site)) (o u64)] (-> void)
   (let [b (if (and (!= o 0) (= (short-of o (known O-CLASS)) (known CLASS-FUNCTION))) (pointer-of o (known O-BYTECODE)) (: 0 u64))]
-    (cond (= b 0) (set! (.many s) 1)
-          (= (.callee s) 0) (do (when (!= b (.b f)) (pin! f b BYTECODE)) (set! (.callee s) b))
-          (!= (.callee s) b) (set! (.many s) 1)
-          :else (do))))
+    (if (= b 0)
+        (set! (.many s) 1)
+        (let [n (called s) (mut had) false]
+          (for [i (range 0 n)] (when (= (load (index (field s callees) i)) b) (set! had true)))
+          (cond had (do)
+                (= n KINDS) (set! (.many s) 1)
+                :else (do (when (!= b (.b f)) (pin! f b BYTECODE))
+                          (atomic/store (p/cast (ptr i64) (index (field s callees) n)) (p/cast i64 b))
+                          (do)))))))
+;;; ---- calls ------------------------------------------------------------------------------------------------------------
+;;; Calls function `o` with the `n` arguments at `argv`, which stay the caller's, in a frame made here:
+;;; 1 if it is done, below 0 if it threw, and 0 if it is not for this to call. That is quicker than
+;;; the interpreter's way in, and takes less of the stack.
+(const NOT-HERE 0)
+(defn enter [(ctx u64) (o u64) (this u64) (argv u64) (n i64) (making bool) (to u64)] (-> i64)
+  (if (or (= o 0) (!= (short-of o (known O-CLASS)) (known CLASS-FUNCTION)))
+      NOT-HERE
+      (let [f (p/cast (ptr Fn) (pointer-of (pointer-of o (known O-BYTECODE)) (known B-JIT))) rt (pointer-of ctx (known CTX-RT)) asks (half-of ctx (known CTX-INTERRUPTS))]
+        (if (or (or (= (p/cast i64 f) 0) (<= asks 1)) (or (not (.open f)) (or (= (.entry (.tiered f)) 0) (and making (!= (& (.flags f) DERIVED) 0)))))
+            NOT-HERE
+            (let [room (+ (+ (.args f) (.vars f)) (.stack f)) size (+ (+ 256 (known SF-SIZE)) (* 16 (+ room 1)))
+                  at (p/cast u64 (p/alloc-stack-bytes (cast u64 size))) sf (+ at 256) args (& (+ (+ sf (cast u64 (known SF-SIZE))) 15) (: 0xfffffffffffffff0 u64))]
+              (if (< at (+ (pointer-of rt (known RT-LIMIT)) 1024))
+                  NOT-HERE
+                  (do (store! (p/cast (ptr i32) (+ ctx (cast u64 (known CTX-INTERRUPTS)))) (cast i32 (- asks 1)))
+                      (if (and making (< (create ctx o args) 0)) -1 (entered f ctx rt o this argv n making to at sf args)))))))))
+(defn create [(ctx u64) (o u64) (to u64)] (-> i64)
+  (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 u64] i32) (p/cast (ptr i8) (function-at F-CREATE)))] (cast i64 (go ctx o to))))
+(defn set-word! [(at u64) (off i64) (v u64)] (-> void) (store! (p/cast (ptr u64) (+ at (cast u64 off))) v))
+(defn put! [(at u64) (off i64) (v u64) (k i64)] (-> void) (set-word! at off v) (set-word! at (+ off 8) (p/cast u64 k)))
+(defn entered [(f (ptr Fn)) (ctx u64) (rt u64) (o u64) (this u64) (argv u64) (n i64) (making bool) (to u64) (st u64) (sf u64) (args u64)] (-> i64)
+  (let [vars (+ args (cast u64 (* 16 (.args f)))) stack (+ vars (cast u64 (* 16 (.vars f)))) made (if making (pointer-of args 0) (: 0 u64)) before (pointer-of rt (known RT-FRAME))
+        code (p/cast u64 (.code f))]
+    (for [i (range 0 (.args f))]
+      (if (< i n)
+          (let [v (pointer-of argv (* 16 i)) k (word-of argv (+ (* 16 i) 8))]
+            (when (< k 0) (store! (count-of v) (+ (load (count-of v)) (: 1 i32))))
+            (put! args (* 16 i) v k))
+          (put! args (* 16 i) 0 UNDEFINED)))
+    (for [i (range 0 (.vars f))] (put! vars (* 16 i) 0 UNDEFINED))
+    (set-word! sf (known SF-PREV) before)
+    (put! sf (known SF-FUNC) o OBJECT)
+    (set-word! sf (known SF-PC) code)
+    (set-word! sf (known SF-OWNER) 0)
+    (set-word! sf (known SF-ARGS) args)
+    (set-word! sf (known SF-VARS) vars)
+    (store! (p/cast (ptr i32) (+ sf (cast u64 (known SF-CAPTURES)))) (cast i32 (<< (.args f) 16)))
+    (store! (p/cast (ptr u16) (+ sf (cast u64 (known SF-STRICT)))) (cast u16 (| (& (.flags f) STRICT) (if making 256 0))))
+    (set-word! st (known ST-CTX) (pointer-of (.b f) (known B-REALM)))
+    (set-word! st (known ST-SF) sf)
+    (set-word! st (known ST-B) (.b f))
+    (set-word! st (known ST-SP) stack)
+    (set-word! st (known ST-PC) code)
+    (set-word! st (known ST-ARGS) args)
+    (set-word! st (known ST-VARS) vars)
+    (set-word! st (known ST-STACK) stack)
+    (set-word! st (known ST-REFS) (pointer-of o (known O-REFS)))
+    (set-word! st (known ST-FUNC) o)
+    (set-word! st (known ST-ARGV) args)
+    (set-word! st (known ST-ARGC) (cast u64 (.args f)))
+    (cond making (put! st (known ST-THIS) made OBJECT)
+          (= this 0) (put! st (known ST-THIS) 0 UNDEFINED)
+          :else (put! st (known ST-THIS) (pointer-of this 0) (word-of this 8)))
+    (if making (put! st (known ST-NEW-TARGET) o OBJECT) (put! st (known ST-NEW-TARGET) 0 UNDEFINED))
+    (set-word! rt (known RT-FRAME) sf)
+    (let [t (.tiers (p/cast (ptr Jit) (pointer-of rt (known RT-JIT)))) go (p/cast (fnptr (cc/NativeCc::C) [u64] i64) (p/cast (ptr i8) (.entry (.tiered f))))
+          r (go-on t f st (go st))]
+      (cond (< r 0) (do (when making (let-go! rt made OBJECT)) -1)
+            (and making (!= (word-of st (+ (known ST-RET) 8)) OBJECT))
+              (let [k (word-of st (+ (known ST-RET) 8))]
+                (when (< k 0) (let-go! rt (pointer-of st (known ST-RET)) k))
+                (put! to 0 made OBJECT)
+                1)
+            :else (do (put! to 0 (pointer-of st (known ST-RET)) (word-of st (+ (known ST-RET) 8)))
+                      (when making (let-go! rt made OBJECT))
+                      1)))))
+;;; The function is `ways` below the arguments that end at `sp`. What it gives is put in the place of the first of them all.
+(defn enter-from [(st u64) (sp u64) (n i64) (method bool) (making bool) (to u64)] (-> i64)
+  (let [argv (- sp (cast u64 (* 16 n))) below (if making 1 0) o (object-at argv below)]
+    (if (and making (!= o (object-at argv 0)))
+        NOT-HERE
+        (enter (pointer-of st (known ST-CTX)) o (if method (- argv 32) (: 0 u64)) argv n making to))))
+;;; What better code calls by; the operands stay its own but for the first, whose place has the result.
+(defn invoke :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (method i64) (flags i64)] (-> i64)
+  (let [r (enter-from st sp n (!= method 0) false (- sp (cast u64 (* 16 (+ n (+ 1 method))))))
+        go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64 i64 i64] i32) (p/cast (ptr i8) (function-at F-INVOKE)))]
+    (if (= r NOT-HERE) (cast i64 (go st sp n method flags)) r)))
+(defn invoke-new :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (flags i64)] (-> i64)
+  (let [r (enter-from st sp n false true (- sp (cast u64 (* 16 (+ n 2)))))
+        go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64 i64] i32) (p/cast (ptr i8) (function-at F-INVOKE-NEW)))]
+    (if (= r NOT-HERE) (cast i64 (go st sp n flags)) r)))
 (defn call-by [(which i64) (down i64) (st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
   (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at which)))]
     (note-callee! f s (object-at sp (+ n down)))
-    (cast i64 (go st sp n))))
+    (let [(mut given) (zeroed (array u64 2)) to (p/cast u64 (p/cast (ptr u8) (mut given))) making (= which F-CONSTRUCT) method (= which F-CALL-METHOD)
+          r (enter-from st sp n method making to)]
+      (cond (= r NOT-HERE) (cast i64 (go st sp n))
+            (< r 0) r
+            :else
+              ; All of the operands go.
+              (let [all (+ n (if (or making method) 2 1)) first (- sp (cast u64 (* 16 all))) rt (pointer-of (pointer-of st (known ST-CTX)) (known CTX-RT))]
+                (for [i (range 0 all)]
+                  (let [k (word-of first (+ (* 16 i) 8))] (when (< k 0) (let-go! rt (pointer-of first (* 16 i)) k))))
+                (put! first 0 (pointer-of to 0) (word-of to 8))
+                0)))))
 (defn call :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CALL 0 st sp n s f))
 (defn call-method :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CALL-METHOD 0 st sp n s f))
 (defn construct :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CONSTRUCT 1 st sp n s f))
@@ -147,6 +245,8 @@
 
 ;;; ---- what quickjs.c calls ----------------------------------------------------------------------------
 (defn start :cc (cc/NativeCc::C) [(rt u64) (given (ptr Tables))] (-> (ptr Jit))
+  (when (or (!= (.layouts given) LAYOUTS) (!= (.many-functions given) FUNCTIONS))
+    (panic "QuickJS was built with another quickjs-jit.h than this library goes by: it tells of {} places and {} functions, not {} and {}" (.layouts given) (.many-functions given) LAYOUTS FUNCTIONS))
   (set tables (load given))
   (let [j (box! (malloc-allocator) Jit (zeroed Jit))
         t (tier/tiers (p/cast u64 j) (fnptr-of compile-to!) (number-from c"QJS_JIT_BETTER" 1000) (not (set? c"QJS_JIT_WAIT")))]
@@ -161,7 +261,9 @@
                :call (tier/name! t "call" (code-address (p/cast (ptr i8) (fnptr-of call))))
                :call-method (tier/name! t "call-method" (code-address (p/cast (ptr i8) (fnptr-of call-method))))
                :construct (tier/name! t "construct" (code-address (p/cast (ptr i8) (fnptr-of construct))))
-               :go-on (tier/name! t "go-on" (code-address (p/cast (ptr i8) (fnptr-of go-on))))))
+               :go-on (tier/name! t "go-on" (code-address (p/cast (ptr i8) (fnptr-of go-on))))
+               :invoke (tier/name! t "invoke" (code-address (p/cast (ptr i8) (fnptr-of invoke))))
+               :invoke-new (tier/name! t "invoke-new" (code-address (p/cast (ptr i8) (fnptr-of invoke-new))))))
     j))
 (defn stop :cc (cc/NativeCc::C) [(j (ptr Jit))] (-> void)
   (tier/free-tiers! (.tiers j))

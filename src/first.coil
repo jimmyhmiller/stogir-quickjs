@@ -291,8 +291,8 @@
 ;;; Whether the next is gone on to.
 (defn instruction! [(b (ptr Build)) (pc i64) (h i64)] (-> bool)
   (let [f (.f b) fun (.fn b) code (.code fun) s (.stack b)
-        o (byte-at code pc) x (plain code pc) n (.n x) o (.op x)
-        next (+ pc (size-of (byte-at code pc)))
+        o (byte-at code pc) x (plain-in fun pc) n (.n x) o (.op x)
+        next (after fun pc)
         top (on-stack h -1)
         site (site-at fun pc)
         (mut on) true]
@@ -450,7 +450,7 @@
 
 ;;; Whether better code goes by what kind of thing the instruction gives.
 (defn gives? [(f (ptr Fn)) (pc i64)] (-> bool)
-  (let [x (plain (.code f) pc) o (.op x)]
+  (let [x (plain-in f pc) o (.op x)]
     (or (or (or (= o op/GET-FIELD) (= o op/GET-FIELD2)) (or (= o op/GET-ARRAY-EL) (= o op/GET-ARRAY-EL2)))
         (or (or (or (= o op/CALL) (= o op/CALL-METHOD)) (or (= o op/CALL-CONSTRUCTOR) (= o op/PUSH-THIS)))
             (or (or (or (= o op/GET-VAR) (= o op/GET-VAR-UNDEF)) (or (= o op/GET-VAR-REF) (= o op/GET-VAR-REF-CHECK)))
@@ -478,7 +478,7 @@
         (at! b (get (.blocks b) pc))
         (when (or (loop? fun pc) (= pc 0)) (count! b pc))
         (while on
-          (let [o (byte-at code pc) h (height-at fun pc) next (+ pc (size-of o))]
+          (let [o (byte-at code pc) h (height-at fun pc) next (after fun pc)]
             (set! on (instruction! b pc h))
             (when (and on (gives? fun pc)) (note-kind! b fun pc (kind! b (.stack b) (on-stack (height-at fun next) 0))))
             (when (and (jumps? o) (!= o op/CATCH)) (reach! heads (mut waiting) (target-of code pc)))
