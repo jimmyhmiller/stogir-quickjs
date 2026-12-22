@@ -138,9 +138,12 @@
 (const F-EXTEND 43)
 (const F-APPEND 44)
 (const F-SHARE 45)
-(const FUNCTIONS 46)
+(const F-CLOSURE-SHAPE 46)
+(const F-NEW 47)
+(const F-NEW-SHAPE 48)
+(const FUNCTIONS 49)
 (defn function-name [(k i64)] (-> String)
-  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend" "qjs-append" "qjs-share"] (slice String))] (get names k)))
+  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume" "qjs-create" "qjs-extend" "qjs-append" "qjs-share" "qjs-closure-shape" "qjs-new" "qjs-new-shape"] (slice String))] (get names k)))
 (defn function-at [(k i64)] (-> u64) (load (index (.functions (get tables)) k)))
 
 ;;; The kinds of values. One that is counted has a kind below 0.

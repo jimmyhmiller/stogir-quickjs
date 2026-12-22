@@ -317,7 +317,7 @@
           (at! b done))
       (and (= o op/SPECIAL-OBJECT) (<= n 4)) (ask! b F-SPECIAL-OBJECT pc h [(const! b n)])
       (= o op/REST) (ask! b F-REST pc h [(const! b n)])
-      (= o op/FCLOSURE) (ask! b F-CLOSURE pc h [(const! b n)])
+      (= o op/FCLOSURE) (thrown-if! b (compare b cir/P-SLT (own! b (.closure (.own b)) pc h [(const! b n) (address! b site) (address! b (.fn b))]) (const! b 0)) pc h)
       (= o op/OBJECT) (ask! b F-OBJECT pc h [])
 
       (= o op/DROP) (free-value! b (load! b s (on-stack h 0)) (kind! b s (on-stack h 0)))
@@ -371,7 +371,7 @@
       (= o op/GET-FIELD) (get-field! b pc h n false)
       (= o op/GET-FIELD2) (get-field! b pc h n true)
       (= o op/PUT-FIELD) (put-field! b pc h n)
-      (= o op/DEFINE-FIELD) (ask! b F-DEFINE-FIELD pc h [(const! b n)])
+      (= o op/DEFINE-FIELD) (thrown-if! b (compare b cir/P-SLT (own! b (.define-field (.own b)) pc h [(const! b n) (address! b site) (address! b (.fn b))]) (const! b 0)) pc h)
       (= o op/GET-ARRAY-EL) (get-element! b pc h false)
       (= o op/GET-ARRAY-EL2) (get-element! b pc h true)
       (= o op/PUT-ARRAY-EL) (put-element! b pc h)

@@ -847,6 +847,17 @@
               (write-val! b at 0 (owned! b (pop-val! b s)) PROPERTY)
               (let-go! b s (pop-val! b s))
               ON)))))
+;;; The object stays, and has no such property unless it is by first code.
+(defn define-field! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> i64)
+  (let [k (place-of-stack s 1) x (look! b s k) site (seen s pc)]
+    (cond
+      (and (never? site) (< (stopped s pc) 2)) (do (stop! b s pc) LEAVES)
+      (or (or (not (plain-shapes? s pc)) (not (can-be? x THING))) (or (> (kinds site) 1) (not (adds? site)))) (by-first! b s pc)
+      :else
+        (do (settle! b s)
+            (let [at (add-property! b s pc k)]
+              (write-val! b at 0 (owned! b (pop-val! b s)) PROPERTY)
+              ON)))))
 ;;; What is on top goes to `at`, and what was there goes.
 (defn store-val! [(b (ptr Build)) (s (ptr Scope)) (at u32) (what i64)] (-> void)
   (let [y (owned! b (pop-val! b s))]
@@ -1041,6 +1052,26 @@
     (push-val! s (any (cir/use-var! g rv) (cir/use-var! g rk) OWNED))
     (expect-top! b s pc next)
     ON))
+;;; What the `new` at `pc` makes for `func` goes to `to`; below 0 if that threw.
+(defn create! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (func u32) (to u32)] (-> u32)
+  (let [site (seen s pc) shape (load (index (field site shapes) 0)) made (load (index (field site afters) 0))]
+    (if (= shape 0)
+        (sext! b (call! b (load (index (.symbols b) F-CREATE)) [(.ctx b) func to]))
+        (let [r (cir/new-var! (.f b) cop/T-I64) same (block! b) quick (block! b) slow (cold! b) on (block! b)]
+          (if! b (compare b cir/P-EQ (shape-in b func) (word! b shape)) same slow)
+          (at! b same)
+          (let [at (op2 b cop/OP-ADD (get! b func (known O-PROPS) PROPS) (const! b (property-place site 0)))
+                x (read-val! b at 0 PROPERTY FRESH)]
+            (if! b (op2 b cop/OP-AND (compare b cir/P-EQ (.k x) (const! b OBJECT))
+                                     (compare b cir/P-EQ (.v x) (word! b (pointer-of made (known SHAPE-PROTO))))) quick slow))
+          (at! b quick)
+          (cir/def-var! (.f b) r (sext! b (call! b (load (index (.symbols b) F-NEW)) [(.ctx b) (word! b made) to])))
+          (br! b on)
+          (at! b slow)
+          (cir/def-var! (.f b) r (sext! b (call! b (load (index (.symbols b) F-CREATE)) [(.ctx b) func to])))
+          (br! b on)
+          (at! b on)
+          (cir/use-var! (.f b) r)))))
 ;;; `f` is called in the code it has, in a frame made here that has the arguments for its own.
 (defn direct! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (o i64) (n i64) (f (ptr Fn)) (what u32) (slow u32) (on u32) (rv u32) (rk u32)] (-> void)
   (let [g (.f b) A (+ (.args s) (.vars s)) ways (if (= o op/CALL) 1 2) h (.height s) base (- h (+ n ways)) first (+ (+ A base) ways) next (next-of b pc)
@@ -1055,7 +1086,7 @@
       (link! b s next)
       (when new
         (let [off (cold! b) good (block! b)]
-          (if! b (compare b cir/P-SLT (sext! b (call! b (load (index (.symbols b) F-CREATE)) [(.ctx b) (.v func) args])) (const! b 0)) off good)
+          (if! b (compare b cir/P-SLT (create! b s pc (.v func) args) (const! b 0)) off good)
           (at! b off)
           (unlink! b s)
           (leave! b THROWN next h)
@@ -1151,7 +1182,7 @@
     (when (= o op/CALL-CONSTRUCTOR)
       (let [at (.args-at kid) off (cold! b) on (block! b)]
         (link! b s (next-of b pc))
-        (let [r (sext! b (call! b (load (index (.symbols b) F-CREATE)) [(.ctx b) (.v func) at]))]
+        (let [r (create! b s pc (.v func) at)]
           (unlink! b s)
           (if! b (compare b cir/P-SLT r (const! b 0)) off on))
         (at! b off)
@@ -1385,6 +1416,7 @@
       (= o op/GET-FIELD) (get-field! b s pc false)
       (= o op/GET-FIELD2) (get-field! b s pc true)
       (= o op/PUT-FIELD) (put-field! b s pc)
+      (= o op/DEFINE-FIELD) (define-field! b s pc)
       (= o op/GET-ARRAY-EL) (get-element! b s pc false)
       (and (= o op/SPECIAL-OBJECT) (or (= n THIS-FUNCTION) (= n HOME-OBJECT)))
         (let [func (if (inner? s) (.v (.func s)) (load! b (.st b) (known ST-FUNC)))]

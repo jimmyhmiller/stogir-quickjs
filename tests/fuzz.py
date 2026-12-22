@@ -36,6 +36,8 @@ class G:
         if k<.8: return f'{s.obj()}.{r.choice(["x","y","z","x","w","g"])}'
         if k<.92: return f'{s.obj()}.{r.choice(["m","k","m"])}({s.args(1,d,sc)})'
         if k<.94 and s.sup: return f'super.{r.choice(["m","k"])}({s.num(d-1,sc)})'
+        if k<.95:
+            v=r.choice(['x','y','z']); w=r.choice(['y','x','w','m']); return f'({{ {v}: {s.num(d-1,sc)}, {w}: {s.expr(d-1,sc)}{r.choice(["",", x: 1",", k() { return this.x; }"])} }}).{r.choice([v,w])}'
         if k<.96: return f'(x => x + {s.num(d-1,sc)})({s.num(d-1,sc)})'
         return f'new K{r.randint(1,3)}({s.num(d-1,sc)}).x'
     def stmts(s,n,d,sc,infun,ind='  '):

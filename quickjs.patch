@@ -16,10 +16,10 @@ index 1ae07cb..ee6f7ba 100644
          message(FATAL_ERROR "QJS_FREERTOS: add FreeRTOS before QuickJS")
 diff --git a/quickjs-jit.h b/quickjs-jit.h
 new file mode 100644
-index 0000000..4bbe5f6
+index 0000000..d8c3f12
 --- /dev/null
 +++ b/quickjs-jit.h
-@@ -0,0 +1,564 @@
+@@ -0,0 +1,638 @@
 +/*
 + * What a compiler outside of quickjs.c needs of it (QJS_JIT). Included at the
 + * end of quickjs.c, as nearly all of it is private to that file.
@@ -205,10 +205,54 @@ index 0000000..4bbe5f6
 +    return NULL;
 +}
 +
-+static int js_jit_closure(JSJitState *st, JSValue *sp, uint32_t idx)
++/* What js_closure makes, at once with the shape that the last one from there got. */
++static JSValue js_jit_closure_as(JSContext *ctx, JSValue bfunc, JSVarRef **cur_var_refs, JSStackFrame *sf, JSShape *sh)
 +{
-+    sp[0] = js_closure(st->ctx, js_dup(st->b->cpool[idx]), st->var_refs, st->sf);
++    JSFunctionBytecode *b = JS_VALUE_GET_PTR(bfunc);
++    JSProperty props[3];
++    JSValue func_obj;
++    props[0].u.value = js_int32(b->defined_arg_count);
++    props[1].u.value = JS_AtomToString(ctx, b->func_name == JS_ATOM_NULL ? JS_ATOM_empty_string : b->func_name);
++    if (JS_IsException(props[1].u.value)) {
++        JS_FreeValue(ctx, bfunc);
++        return JS_EXCEPTION;
++    }
++    if (b->has_prototype) {
++        props[2].u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_PROTOTYPE;
++        props[2].u.init.opaque = NULL;
++    }
++    func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_BYTECODE_FUNCTION, props);
++    if (JS_IsException(func_obj)) {
++        JS_FreeValue(ctx, bfunc);
++        return JS_EXCEPTION;
++    }
++    if (b->has_prototype)
++        JS_SetConstructorBit(ctx, func_obj, true);
++    return js_closure2(ctx, func_obj, b, cur_var_refs, sf);
++}
++static int js_jit_closure(JSJitState *st, JSValue *sp, uint32_t idx, JSShape *sh)
++{
++    JSValue bfunc = js_dup(st->b->cpool[idx]);
++    sp[0] = sh ? js_jit_closure_as(st->ctx, bfunc, st->var_refs, st->sf, sh)
++               : js_closure(st->ctx, bfunc, st->var_refs, st->sf);
 +    return JS_IsException(sp[0]) ? -1 : 0;
++}
++/* The shape to make the next one like this with, if it can be made so. */
++static JSShape *js_jit_closure_shape(JSObject *p)
++{
++    JSShape *sh = p->shape;
++    JSShapeProperty *prs = get_shape_prop(sh);
++    bool has_prototype;
++    if (p->class_id != JS_CLASS_BYTECODE_FUNCTION || !sh->is_hashed)
++        return NULL;
++    has_prototype = p->u.func.function_bytecode->has_prototype;
++    if (sh->prop_count != 2 + has_prototype
++    ||  prs[0].atom != JS_ATOM_length || prs[0].flags != JS_PROP_CONFIGURABLE
++    ||  prs[1].atom != JS_ATOM_name || prs[1].flags != JS_PROP_CONFIGURABLE)
++        return NULL;
++    if (has_prototype && (prs[2].atom != JS_ATOM_prototype || prs[2].flags != (JS_PROP_WRITABLE | JS_PROP_AUTOINIT)))
++        return NULL;
++    return sh;
 +}
 +
 +static int js_jit_object(JSJitState *st, JSValue *sp)
@@ -353,6 +397,8 @@ index 0000000..4bbe5f6
 +    JSValue r;
 +    if (a->len > JS_STRING_ROPE_SHORT2_LEN || b->len > JS_STRING_ROPE_SHORT_LEN)
 +        return NULL;
++    if (b->len == 0)
++        return given ? a : JS_VALUE_GET_PTR(js_dup(JS_MKPTR(JS_TAG_STRING, a)));
 +    /* the same as JS_ConcatString2 asks for: it cannot fail then */
 +    if (given && JS_REF_COUNT(a) == 1 && a->atom_type == 0 && a->is_wide_char == b->is_wide_char
 +    &&  js_malloc_usable_size(ctx, a) >= sizeof(*a) + ((a->len + b->len) << a->is_wide_char) + 1)
@@ -459,6 +505,34 @@ index 0000000..4bbe5f6
 +    return JS_IsException(*to) ? -1 : 0;
 +}
 +
++/* The same where that is an object of shape 'sh'. */
++static int js_jit_new(JSContext *ctx, JSShape *sh, JSValue *to)
++{
++    *to = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL);
++    return JS_IsException(*to) ? -1 : 0;
++}
++/* The shape of what 'new' makes for 'p', counted, and where 'p' has its prototype; NULL if that may
++   be another each time. */
++static JSShape *js_jit_new_shape(JSContext *ctx, JSObject *p, int64_t *place)
++{
++    JSShapeProperty *prs;
++    JSProperty *pr;
++    JSShape *sh;
++    if (p->class_id != JS_CLASS_BYTECODE_FUNCTION || !p->is_constructor || p->u.func.function_bytecode->is_derived_class_constructor)
++        return NULL;
++    prs = find_own_property(&pr, p, JS_ATOM_prototype);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(pr->u.value))
++        return NULL;
++    *place = pr - p->prop;
++    sh = find_hashed_shape_proto(ctx->rt, JS_VALUE_GET_OBJ(pr->u.value));
++    if (sh)
++        return js_dup_shape(sh);
++    sh = js_new_shape(ctx, JS_VALUE_GET_OBJ(pr->u.value));
++    if (!sh)
++        JS_FreeValue(ctx, JS_GetException(ctx));
++    return sh;
++}
++
 +/* 'p' gets a property more, as 'sh' says, whose value is not there yet (add_property). */
 +static int js_jit_extend(JSContext *ctx, JSObject *p, JSShape *sh)
 +{
@@ -503,7 +577,7 @@ index 0000000..4bbe5f6
 +    js_jit_iterate, js_jit_close_loc, js_jit_poll, js_jit_free_value,
 +    js_jit_free_shape, js_jit_global, js_jit_pow, fmod,
 +    js_jit_invoke, js_jit_invoke_new, js_jit_truth, js_jit_resume, js_jit_create, js_jit_extend,
-+    js_jit_append, js_jit_share,
++    js_jit_append, js_jit_share, js_jit_closure_shape, js_jit_new, js_jit_new_shape,
 +};
 +
 +#define AT(type, field) offsetof(type, field)

@@ -21,7 +21,8 @@
 (const DERIVED 2)
 ;;; `seen` has 1 at each of these that was: of arithmetic whether both were integers, whether one was a
 ;;; float, whether two integers gave none, whether there was something else. `yes` and `no` count a
-;;; branch's ways. Of a property there are up to KINDS shapes, and for each the place of the property. If
+;;; branch's ways. At a `new` the shape is the constructor's, the place that of its prototype, and in
+;;; `afters` is the shape of what is made; `no` says that this was looked for. Of a property there are up to KINDS shapes, and for each the place of the property. If
 ;;; that depends on what the object inherits from there is a Chain; the last of it has the property, or
 ;;; if there is a shape in `afters` none has, and the object gets that shape as it gets the property.
 (const INTS 0)

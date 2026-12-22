@@ -95,6 +95,35 @@
                   (let-go! (pointer-of (pointer-of st (known ST-CTX)) (known CTX-RT)) o OBJECT)
                   r)))))))
 
+;;; A property an object gets for itself, whatever it inherits; the object stays on the stack.
+(defn define-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
+  (let [o (object-at sp 1) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at F-DEFINE-FIELD)))]
+    (if (or (= o 0) (!= (.many s) 0))
+        (cast i64 (go st sp atom))
+        (let [shape (shape-to-know (runtime-of st) o) n (half-of shape (known SHAPE-COUNT)) none (p/cast (ptr Chain) 0)]
+          (cond
+            (known-shape? s shape) (cast i64 (go st sp atom))
+            (or (or (not (shared? shape)) (= (kinds s) KINDS)) (or (!= (short-of o (known O-CLASS)) (known CLASS-OBJECT)) (>= (place-of shape atom) 0)))
+              (do (set! (.many s) 1) (cast i64 (go st sp atom)))
+            :else
+              (do
+                (pin! f shape SHAPE)
+                (let [r (cast i64 (go st sp atom)) after (pointer-of o (known O-SHAPE))]
+                  (if (and (and (>= r 0) (and (!= after shape) (shared? after)))
+                           (and (= (half-of after (known SHAPE-COUNT)) (+ n 1)) (= (place-of after atom) n)))
+                      (note-shape! f s shape n none after)
+                      (set! (.many s) 1))
+                  r)))))))
+;;; A function made from the function's constant `n`: from the second on with the shape it is known to get.
+(defn closure :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
+  (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64 u64] i32) (p/cast (ptr i8) (function-at F-CLOSURE)))
+        shape-of (p/cast (fnptr (cc/NativeCc::C) [u64] u64) (p/cast (ptr i8) (function-at F-CLOSURE-SHAPE)))
+        r (cast i64 (go st sp n (load (index (field s shapes) 0))))]
+    (when (and (>= r 0) (and (= (kinds s) 0) (= (.many s) 0)))
+      (let [shape (shape-of (pointer-of sp 0))]
+        (if (= shape 0) (set! (.many s) 1) (note-shape! f s shape 0 (p/cast (ptr Chain) 0) 0))))
+    r))
+
 (defn note-callee! [(f (ptr Fn)) (s (ptr Site)) (o u64)] (-> void)
   (let [b (if (and (!= o 0) (= (short-of o (known O-CLASS)) (known CLASS-FUNCTION))) (pointer-of o (known O-BYTECODE)) (: 0 u64))]
     (if (= b 0)
@@ -107,6 +136,15 @@
                           (atomic/store (p/cast (ptr i64) (index (field s callees) n)) (p/cast i64 b))
                           (do)))))))
 ;;; ---- calls ------------------------------------------------------------------------------------------------------------
+;;; What `new` makes with constructor `o`.
+(defn note-made! [(f (ptr Fn)) (s (ptr Site)) (st u64) (o u64)] (-> void)
+  (set! (.no s) 1)
+  (let [rt (runtime-of st) (mut place) (: 0 i64) shape (shape-to-know rt o)
+        find (p/cast (fnptr (cc/NativeCc::C) [u64 u64 (ptr i64)] u64) (p/cast (ptr i8) (function-at F-NEW-SHAPE)))
+        made (if (shared? shape) (find (pointer-of st (known ST-CTX)) o (mut place)) (: 0 u64))]
+    (when (!= made 0)
+      (do (note-shape! f s shape place (p/cast (ptr Chain) 0) made)
+          (let-go! rt made SHAPE)))))
 ;;; Calls function `o` with the `n` arguments at `argv`, which stay the caller's, in a frame made here:
 ;;; 1 if it is done, below 0 if it threw, and 0 if it is not for this to call. That is quicker than
 ;;; the interpreter's way in, and takes less of the stack.
@@ -192,7 +230,10 @@
   (let [go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at which)))]
     (note-callee! f s (object-at sp (+ n down)))
     (let [(mut given) (zeroed (array u64 2)) to (p/cast u64 (p/cast (ptr u8) (mut given))) making (= which F-CONSTRUCT) method (= which F-CALL-METHOD)
+          o (object-at sp (+ n down))
           r (enter-from st sp n method making to)]
+      ; Its prototype is there from its first use on, and the operands still are.
+      (when (and (and making (= (.no s) 0)) (and (!= o 0) (> r 0))) (note-made! f s st o))
       (cond (= r NOT-HERE) (cast i64 (go st sp n))
             (< r 0) r
             :else
@@ -258,6 +299,8 @@
           (Own :used (tier/name! t "used" (code-address (p/cast (ptr i8) (fnptr-of used))))
                :get-field (tier/name! t "get-field" (code-address (p/cast (ptr i8) (fnptr-of get-field))))
                :put-field (tier/name! t "put-field" (code-address (p/cast (ptr i8) (fnptr-of put-field))))
+               :define-field (tier/name! t "define-field" (code-address (p/cast (ptr i8) (fnptr-of define-field))))
+               :closure (tier/name! t "closure" (code-address (p/cast (ptr i8) (fnptr-of closure))))
                :call (tier/name! t "call" (code-address (p/cast (ptr i8) (fnptr-of call))))
                :call-method (tier/name! t "call-method" (code-address (p/cast (ptr i8) (fnptr-of call-method))))
                :construct (tier/name! t "construct" (code-address (p/cast (ptr i8) (fnptr-of construct))))
