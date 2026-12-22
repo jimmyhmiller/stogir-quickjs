@@ -4,6 +4,7 @@
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.arraylist" :use [ArrayList])
 (import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
 (import "native.cir" :as cir)
 (import "native.cir-ops" :as cop)
 (import "native-backend.jit.tier" :as tier)
@@ -17,15 +18,16 @@
 (defstruct Build
   [(f (ptr cir/Func)) (fn (ptr Fn)) (version (ptr tier/Version)) (symbols (ptr u32)) (own Own) (tiers i64)
    (st u32) (ctx u32) (stack u32) (vars u32) (args u32) (refs u32) (sf u32)
-   (blocks (ArrayList u32))])
+   (blocks (ArrayList u32))
+   ; Better code has a function's values elsewhere till it leaves: that does it then, instead.
+   (leaving (fnptr (cc/NativeCc::C) [(ptr Build) i64 i64 i64] void)) (better u64)])
 
 ;;; What code gives back: how the function goes on (js_jit_enter), or that it is to be gone on with in
-;;; the best code there is, or in first code as better code was left.
+;;; the best code there is; or the better code that was left, to go on in first code.
 (const INTERPRET 0)
 (const DONE 1)
 (const THROWN 2)
 (const AGAIN 3)
-(const LEFT 4)
 
 (defn op2 [(b (ptr Build)) (o i64) (x u32) (y u32)] (-> u32) (cir/op2! (.f b) o cop/T-I64 x y 0 0))
 (defn compare [(b (ptr Build)) (how i64) (x u32) (y u32)] (-> u32) (cir/op2! (.f b) cop/OP-ICMP cop/T-I64 x y how 0))
@@ -117,6 +119,8 @@
 ;;; ---- on elsewhere --------------------------------------------------------------------------------------
 ;;; Out of here: the function goes on from `pc` with `h` on the stack, all of it in the frame.
 (defn leave! [(b (ptr Build)) (how i64) (pc i64) (h i64)] (-> void)
+  (if (= (.better b) 0) (out! b how pc h) (let [go (.leaving b)] (go b how pc h))))
+(defn out! [(b (ptr Build)) (how i64) (pc i64) (h i64)] (-> void)
   (store-to! b (.st b) (known ST-PC) (code-place! b pc))
   (store-to! b (.st b) (known ST-SP) (op2 b cop/OP-ADD (.stack b) (const! b (* 16 h))))
   (cir/ret1! (.f b) (const! b how)))
@@ -149,6 +153,9 @@
 (defn note! [(b (ptr Build)) (site (ptr Site)) (what i64)] (-> void)
   (cir/store-mem! (.f b) (address! b site) (const! b 1) (+ (offset-of (field (none-of [Site]) seen)) what) 1)
   (do))
+(defn note-kind! [(b (ptr Build)) (f (ptr Fn)) (pc i64) (k u32)] (-> void)
+  (let [at (address! b (site-at f pc)) off (offset-of (field (none-of [Site]) got))]
+    (store-to! b at off (op2 b cop/OP-OR (load! b at off) (op2 b cop/OP-SHL (const! b 1) (op2 b cop/OP-ADD k (const! b 9)))))))
 (defn count-way! [(b (ptr Build)) (site (ptr Site)) (off i64)] (-> void)
   (let [at (address! b site)] (store-to! b at off (op2 b cop/OP-ADD (load! b at off) (const! b 1)))))
 

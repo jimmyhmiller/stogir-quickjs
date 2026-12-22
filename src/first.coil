@@ -448,6 +448,15 @@
       :else (do (leave! b INTERPRET pc h) (set! on false)))
     on))
 
+;;; Whether better code goes by what kind of thing the instruction gives.
+(defn gives? [(f (ptr Fn)) (pc i64)] (-> bool)
+  (let [x (plain (.code f) pc) o (.op x)]
+    (or (or (or (= o op/GET-FIELD) (= o op/GET-FIELD2)) (or (= o op/GET-ARRAY-EL) (= o op/GET-ARRAY-EL2)))
+        (or (or (or (= o op/CALL) (= o op/CALL-METHOD)) (or (= o op/CALL-CONSTRUCTOR) (= o op/PUSH-THIS)))
+            (or (or (or (= o op/GET-VAR) (= o op/GET-VAR-UNDEF)) (or (= o op/GET-VAR-REF) (= o op/GET-VAR-REF-CHECK)))
+                (or (or (= o op/ADD) (= o op/PLUS))
+                    (or (and (or (= o op/GET-LOC) (= o op/GET-LOC-CHECK)) (captured? f (+ (.args f) (.n x))))
+                        (and (= o op/GET-ARG) (captured? f (.n x))))))))))
 (defn reach! [(heads (ptr u8)) (waiting (mut (ArrayList i64))) (to i64)] (-> void)
   (when (= (load (index heads to)) (: 0 u8))
     (do (set! (index heads to) (: 1 u8))
@@ -471,6 +480,7 @@
         (while on
           (let [o (byte-at code pc) h (height-at fun pc) next (+ pc (size-of o))]
             (set! on (instruction! b pc h))
+            (when (and on (gives? fun pc)) (note-kind! b fun pc (kind! b (.stack b) (on-stack (height-at fun next) 0))))
             (when (and (jumps? o) (!= o op/CATCH)) (reach! heads (mut waiting) (target-of code pc)))
             (when on
               (if (not (none? (get (.blocks b) next)))

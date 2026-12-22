@@ -21,6 +21,7 @@
 (import "js.functions" :use *)
 (import "js.build" :use *)
 (import "js.first" :as first)
+(import "js.better" :as better)
 
 (extern getenv :cc (cc/NativeCc::C) [(ptr i8)] (-> (ptr i8)))
 
@@ -83,38 +84,41 @@
 (defn construct :cc (cc/NativeCc::C) [(st u64) (sp u64) (n i64) (s (ptr Site)) (f (ptr Fn))] (-> i64) (call-by F-CONSTRUCT 1 st sp n s f))
 
 ;;; ---- compiling -------------------------------------------------------------------------------------
+(defn begin :cc (cc/NativeCc::C) [(b (ptr Build))] (-> void)
+  (let [f (.f b)]
+    (cir/reset! f "function")
+    (at! b (block! b))
+    (set! (.st b) (cir/arg! f cop/T-I64 false))
+    (set! (.ctx b) (load! b (.st b) (known ST-CTX)))
+    (set! (.sf b) (load! b (.st b) (known ST-SF)))
+    (set! (.stack b) (load! b (.st b) (known ST-STACK)))
+    (set! (.vars b) (load! b (.st b) (known ST-VARS)))
+    (set! (.args b) (load! b (.st b) (known ST-ARGS)))
+    (set! (.refs b) (load! b (.st b) (known ST-REFS)))))
 (defn compile-to! :cc (cc/NativeCc::C) [(client u64) (me (ptr tier/Function)) (place i64) (level i64) (m (ptr code/Maker)) (v (ptr tier/Version))] (-> bool)
-  ; There is no better code yet: that is said by making none.
-  (if (= level tier/BETTER)
-      false
-      (let [j (p/cast (ptr Jit) client)
-            (mut func) (cir/Func::new)
-            f (p/cast (ptr cir/Func) (mut func))
-            (mut build) (zeroed Build)
-            b (p/cast (ptr Build) (mut build))]
-        (cir/reset! f "function")
-        (set! (.f b) f)
-        (set! (.fn b) (p/cast (ptr Fn) (.data me)))
-        (set! (.version b) v)
-        (set! (.symbols b) (index (field j symbols) 0))
-        (set! (.own b) (.own j))
-        (set! (.tiers b) (p/cast i64 (.tiers j)))
-        (set! (.blocks b) (ArrayList::new [u32] (malloc-allocator)))
-        (at! b (block! b))
-        (set! (.st b) (cir/arg! f cop/T-I64 false))
-        (set! (.ctx b) (load! b (.st b) (known ST-CTX)))
-        (set! (.sf b) (load! b (.st b) (known ST-SF)))
-        (set! (.stack b) (load! b (.st b) (known ST-STACK)))
-        (set! (.vars b) (load! b (.st b) (known ST-VARS)))
-        (set! (.args b) (load! b (.st b) (known ST-ARGS)))
-        (set! (.refs b) (load! b (.st b) (known ST-REFS)))
-        (first/build! b (if (= place tier/START) 0 place))
+  (let [j (p/cast (ptr Jit) client)
+        (mut func) (cir/Func::new)
+        f (p/cast (ptr cir/Func) (mut func))
+        (mut build) (zeroed Build)
+        b (p/cast (ptr Build) (mut build))
+        start (if (= place tier/START) 0 place)]
+    (set! (.f b) f)
+    (set! (.fn b) (p/cast (ptr Fn) (.data me)))
+    (set! (.version b) v)
+    (set! (.symbols b) (index (field j symbols) 0))
+    (set! (.own b) (.own j))
+    (set! (.tiers b) (p/cast i64 (.tiers j)))
+    (set! (.blocks b) (ArrayList::new [u32] (malloc-allocator)))
+    (let [made (if (= level tier/BETTER)
+                   (better/build! b start (fnptr-of begin))
+                   (do (begin b) (first/build! b start) true))]
+      (when made
+        (when (.shown j) (do (print "---- {}, at {}\n" (if (= level tier/BETTER) "better" "first") place) (dump/cir f)))
         (cir/finish! f)
-        (when (.shown j) (do (print "---- first, at {}\n" place) (dump/cir f)))
-        (set! (.made v) (code/make! m f level))
-        (cir/func-free! f)
-        (free! (field b blocks))
-        true)))
+        (set! (.made v) (code/make! m f level)))
+      (cir/func-free! f)
+      (free! (field b blocks))
+      made)))
 
 ;;; ---- what quickjs.c calls ----------------------------------------------------------------------------
 (defn start :cc (cc/NativeCc::C) [(rt u64) (given (ptr Tables))] (-> (ptr Jit))
@@ -155,17 +159,19 @@
 (defn mark :cc (cc/NativeCc::C) [(_ u64) (f (ptr Fn)) (rt u64) (each (fnptr (cc/NativeCc::C) [u64 u64] void))] (-> void)
   (for [x (.pins f)] (each rt (.what x))))
 
-(defn code-at! [(t (ptr tier/Tiers)) (me (ptr tier/Function)) (place i64)] (-> u64)
+(defn version-at! [(t (ptr tier/Tiers)) (me (ptr tier/Function)) (place i64) (level i64)] (-> (ptr tier/Version))
   (tier/lock! t)
   (let [better (tier/at-place (.better me) place)
-        at (.at (.made (if (tier/none? better) (tier/first! t me place) better)))]
+        v (if (or (= level tier/FIRST) (tier/none? better)) (tier/first! t me place) better)]
     (tier/unlock! t)
-    at))
+    v))
 (defn run :cc (cc/NativeCc::C) [(j (ptr Jit)) (f (ptr Fn)) (st u64)] (-> i32)
   (let [t (.tiers j) me (.tiered f) (mut how) AGAIN]
-    (while (= how AGAIN)
+    (while (>= how AGAIN)
+      ; What is no number there is the better code that could not go on.
+      (when (> how AGAIN) (tier/left! t (p/cast (ptr tier/Version) how)))
       (let [place (place-from (- (word-of st (known ST-PC)) (p/cast i64 (.code f))))
-            at (cond (!= place tier/START) (code-at! t me place)
+            at (cond (or (!= place tier/START) (> how AGAIN)) (.at (.made (version-at! t me place (if (> how AGAIN) tier/FIRST tier/BETTER))))
                      (= (.entry me) 0) (tier/ready! t me)
                      :else (.entry me))
             go (p/cast (fnptr (cc/NativeCc::C) [u64] i64) (p/cast (ptr i8) at))]

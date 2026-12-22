@@ -1,0 +1,1132 @@
+;;; Better code: values where the machine has them, by what first code saw.
+;;;
+;;; What is on the function's stack and in its variables is known here as Vals: of what type, in which
+;;; values of CIR, and who counts it. The interpreter's frame is out of date meanwhile; whatever leaves
+;;; writes it first (`write-frame!`), and first code goes on from there. Only variables that a closure
+;;; may have stay in the frame for good.
+;;;
+;;; Counting is put off as long as it can be. A value read from a variable is lent by it, and counted
+;;; only if it outlives what is in the variable; one read from the heap is counted only when something
+;;; may happen before it is used up (`settle!`).
+;;;
+;;; The code is made in passes over the function, each as if it were the last. What comes round a loop is
+;;; known only at its end, so a pass goes by what the one before it found, till two find the same.
+(module js.better)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.primitive" :as p)
+(import "coil.cc" :as cc)
+(import "native.cir" :as cir)
+(import "native.cir-ops" :as cop)
+(import "native-backend.jit.tier" :as tier)
+(import "js.quickjs" :use *)
+(import "js.functions" :use *)
+(import "js.build" :use *)
+(import "js.opcodes" :as op)
+(import "js.first" :as first)
+
+;;; ---- values ---------------------------------------------------------------------------------------
+;;; Types. A value of any but ANY has the kind that its type says; `v` is an I64, or an F64 of a DOUBLE.
+(const NOTHING 0)            ; never read
+(const WHOLE 1)              ; an integer of 32 bits, extended
+(const DOUBLE 2)             ; a number, as floating point
+(const TRUTH 3)
+(const NONE 4)               ; undefined
+(const NIL 5)
+(const EMPTY 6)              ; not initialized
+(const THING 7)              ; an object
+(const TEXT 8)
+(const PLACE 9)              ; where a handler is
+(const ANY 10)               ; `k` is its kind
+(defn kind-of-type [(t i64)] (-> i64)
+  (cond (= t WHOLE) INT (= t DOUBLE) FLOAT (= t TRUTH) BOOL (= t NONE) UNDEFINED (= t NIL) NULL (= t EMPTY) UNINITIALIZED
+        (= t THING) OBJECT (= t TEXT) STRING (= t PLACE) CATCH (= t NOTHING) UNDEFINED
+        :else (panic "a type has no kind of its own")))
+(defn may-count? [(t i64)] (-> bool) (or (= t THING) (or (= t TEXT) (= t ANY))))
+
+;;; Who counts it.
+(const OWNED 0)              ; the place it is in
+(const HELD 1)               ; whoever called the function, as long as that runs
+(const LENT 2)               ; the variable `of`
+(const FRESH 3)              ; what it was read from, as long as nothing happens
+(const FRAME 4)              ; it is in the frame, at its place, which owns it; `v` is none
+(defstruct Val [(type i64) (v u32) (k u32) (own i64) (of i64) (shape u64)])
+(defn val [(t i64) (v u32)] (-> Val) (Val :type t :v v :k (cir/none) :own OWNED :of -1 :shape 0))
+(defn any [(v u32) (k u32) (own i64)] (-> Val) (Val :type ANY :v v :k k :own own :of -1 :shape 0))
+
+;;; A way to a block that comes later.
+(defstruct Way [(block u32) (vals (ptr Val)) (next i64)])
+
+(defstruct Scope
+  [(fun (ptr Fn)) (args i64) (vars i64) (most i64)
+   (sites (ptr Site)) (stops (ptr i32))              ; as they were when the compile began
+   (number (ptr i32)) (starts (ArrayList i64))       ; the blocks: of each instruction, and the instruction of each
+   (live (ptr u8))                                   ; of each block and variable, whether it is read before it is written
+   (back (ptr u8)) (found (ptr u8))                  ; of each block and place the type that comes from further on: by the last pass, by this one
+   (reached (ptr u8)) (reaches (ptr u8))             ;   and whether any does
+   (types (ptr u8)) (blocks (ArrayList u32))         ; what a block that was begun has
+   (firsts (ArrayList i64)) (ways (ArrayList Way))
+   (whole (ArrayList u32)) (double (ArrayList u32)) (kind (ArrayList u32))   ; the variables of each place
+   (vals (ArrayList Val)) (height i64)
+   (forcing bool)
+   (exit u32) (exit-pc i64) (exit-how i64) (stamp i64) (exit-stamp i64)])
+
+(defn scope-of [(b (ptr Build))] (-> (ptr Scope)) (p/cast (ptr Scope) (.better b)))
+(defn cell [(s (ptr Scope)) (n i64) (k i64)] (-> i64) (+ (* n (.most s)) k))
+(defn place-of-stack [(s (ptr Scope)) (down i64)] (-> i64) (- (- (+ (+ (.args s) (.vars s)) (.height s)) 1) down))
+(defn stack-place? [(s (ptr Scope)) (k i64)] (-> bool) (>= k (+ (.args s) (.vars s))))
+;;; In the frame for good.
+(defn framed? [(s (ptr Scope)) (k i64)] (-> bool) (and (not (stack-place? s k)) (captured? (.fun s) k)))
+;;; An argument that is never written: whoever called has it.
+(defn fixed? [(s (ptr Scope)) (k i64)] (-> bool) (and (< k (.args s)) (= (load (index (.written (.fun s)) k)) (: 0 u8))))
+(defn seen [(s (ptr Scope)) (pc i64)] (-> (ptr Site)) (index (.sites s) (cast i64 (load (index (.numbers (.fun s)) pc)))))
+(defn seen? [(x (ptr Site)) (what i64)] (-> bool) (!= (load (index (field x seen) what)) (: 0 u8)))
+(defn stopped [(s (ptr Scope)) (pc i64)] (-> i64) (cast i64 (load (index (.stops s) pc))))
+
+;;; What is in memory, told apart: nothing written as one of these is read as another.
+(const SHAPES 1)             ; the shape of an object,
+(const PROPS 2)              ; where its properties are,
+(const PROPERTY 3)           ; and they
+(const ELEMENTS 4)           ; where an array's elements are and how many,
+(const ELEMENT 5)            ; and they
+(const COUNTS 6)
+(const FIXED 7)              ; what never changes: an object's class, a function's bytecode
+(const SLOT 8)               ; the frame, and any variable a closure has
+(const WHERE 9)              ; where such a one is
+(const STATE 10)
+(defn get! [(b (ptr Build)) (from u32) (off i64) (what i64)] (-> u32)
+  (let [v (load! b from off)] (cir/keeps! (.f b) v what) v))
+(defn get-half! [(b (ptr Build)) (from u32) (off i64) (what i64)] (-> u32)
+  (let [v (cir/load-mem! (.f b) cop/T-I64 from off 4 true)] (cir/keeps! (.f b) v what) v))
+(defn set-to! [(b (ptr Build)) (to u32) (off i64) (v u32) (what i64)] (-> void)
+  (cir/keeps! (.f b) (cir/store-mem! (.f b) to v off 8) what))
+
+(defn place-base [(b (ptr Build)) (s (ptr Scope)) (k i64)] (-> u32)
+  (cond (< k (.args s)) (.args b) (stack-place? s k) (.stack b) :else (.vars b)))
+(defn place-offset [(s (ptr Scope)) (k i64)] (-> i64)
+  (* 16 (cond (< k (.args s)) k (stack-place? s k) (- k (+ (.args s) (.vars s))) :else (- k (.args s)))))
+
+(defn kind-in [(b (ptr Build)) (x Val)] (-> u32) (if (= (.type x) ANY) (.k x) (const! b (kind-of-type (.type x)))))
+(defn word-in [(b (ptr Build)) (x Val)] (-> u32)
+  (cond (= (.type x) DOUBLE) (as-bits b (.v x)) (none? (.v x)) (const! b 0) :else (.v x)))
+(defn write-val! [(b (ptr Build)) (to u32) (off i64) (x Val) (what i64)] (-> void)
+  (set-to! b to off (word-in b x) what)
+  (set-to! b to (+ off 8) (kind-in b x) what))
+(defn read-val! [(b (ptr Build)) (from u32) (off i64) (what i64) (own i64)] (-> Val)
+  (let [v (get! b from off what)] (any v (get-half! b from (+ off 8) what) own)))
+
+;;; ---- counting ----------------------------------------------------------------------------------------
+(defn one-more! [(b (ptr Build)) (v u32)] (-> void)
+  (let [f (.f b)] (cir/keeps! f (cir/store-mem! f v (op2 b cop/OP-ADD (get-half! b v (known COUNT-AT) COUNTS) (const! b 1)) (known COUNT-AT) 4) COUNTS)))
+(defn retain! [(b (ptr Build)) (x Val)] (-> void)
+  (cond (= (.type x) ANY)
+          (let [yes (block! b) on (block! b)]
+            (if! b (counted? b (.k x)) yes on)
+            (at! b yes)
+            (one-more! b (.v x))
+            (br! b on)
+            (at! b on))
+        (may-count? (.type x)) (one-more! b (.v x))
+        :else (do)))
+(defn one-less! [(b (ptr Build)) (v u32) (k u32)] (-> void)
+  (let [f (.f b) gone (cold! b) on (block! b)
+        n (op2 b cop/OP-SUB (get-half! b v (known COUNT-AT) COUNTS) (const! b 1))]
+    (cir/keeps! f (cir/store-mem! f v n (known COUNT-AT) 4) COUNTS)
+    (if! b (compare b cir/P-SLE n (const! b 0)) gone on)
+    (at! b gone)
+    (call! b (load (index (.symbols b) F-FREE-VALUE)) [(load! b (.ctx b) (known CTX-RT)) v k])
+    (br! b on)
+    (at! b on)))
+;;; Lets go of what is owned, with nothing FRESH about.
+(defn release! [(b (ptr Build)) (x Val)] (-> void)
+  (cond (= (.type x) ANY)
+          (let [yes (block! b) on (block! b)]
+            (if! b (counted? b (.k x)) yes on)
+            (at! b yes)
+            (one-less! b (.v x) (.k x))
+            (br! b on)
+            (at! b on))
+        (may-count? (.type x)) (one-less! b (.v x) (kind-in b x))
+        :else (do)))
+(defn let-go! [(b (ptr Build)) (s (ptr Scope)) (x Val)] (-> void)
+  (when (and (= (.own x) OWNED) (may-count? (.type x))) (settle! b s) (release! b x)))
+;;; The same value, counted by whoever has it now.
+(defn owned! [(b (ptr Build)) (x Val)] (-> Val)
+  (when (and (!= (.own x) OWNED) (may-count? (.type x))) (retain! b x))
+  (let [(mut y) x] (set! (.own y) OWNED) (set! (.of y) -1) y))
+
+;;; ---- places -------------------------------------------------------------------------------------------
+(defn changed! [(s (ptr Scope))] (-> void) (set! (.stamp s) (+ (.stamp s) 1)))
+(defn val-at [(s (ptr Scope)) (k i64)] (-> Val) (get (.vals s) k))
+(defn put-val! [(s (ptr Scope)) (k i64) (x Val)] (-> void) (changed! s) (set! (field s vals) k x))
+(defn push-val! [(s (ptr Scope)) (x Val)] (-> void)
+  (set! (.height s) (+ (.height s) 1))
+  (put-val! s (place-of-stack s 0) x))
+;;; What is in place `k`, out of the frame.
+(defn look! [(b (ptr Build)) (s (ptr Scope)) (k i64)] (-> Val)
+  (let [x (val-at s k)]
+    (if (and (= (.own x) FRAME) (not (framed? s k)))
+        (let [(mut y) (read-val! b (place-base b s k) (place-offset s k) SLOT OWNED)]
+          ; What is known of it was found out while it was there.
+          (when (!= (.type x) ANY) (do (set! (.type y) (.type x)) (when (= (.type x) DOUBLE) (set! (.v y) (as-double b (.v y))))
+                                       (when (or (= (.type x) WHOLE) (= (.type x) TRUTH)) (set! (.v y) (sext! b (.v y))))))
+          (put-val! s k y)
+          y)
+        x)))
+(defn top! [(b (ptr Build)) (s (ptr Scope)) (down i64)] (-> Val) (look! b s (place-of-stack s down)))
+(defn pop-val! [(b (ptr Build)) (s (ptr Scope))] (-> Val)
+  (let [x (top! b s 0)] (changed! s) (set! (.height s) (- (.height s) 1)) x))
+;;; Everything on the stack is counted by its place, so that anything may happen now.
+(defn settle! [(b (ptr Build)) (s (ptr Scope))] (-> void)
+  (for [k (range (+ (.args s) (.vars s)) (+ (+ (.args s) (.vars s)) (.height s)))]
+    (let [x (val-at s k)] (when (= (.own x) FRESH) (put-val! s k (owned! b x))))))
+;;; Nothing is known of any object's shape any more.
+(defn forget-shapes! [(s (ptr Scope))] (-> void)
+  (for [k (range 0 (+ (+ (.args s) (.vars s)) (.height s)))] (set! (.shape (elem (field s vals) k)) (: 0 u64))))
+
+;;; Place `k` turned out to have `x`, the same value better known; and so has all that is the same.
+(defn narrow! [(s (ptr Scope)) (k i64) (x Val)] (-> void)
+  (let [was (val-at s k) of (.of was)]
+    (for [i (range 0 (+ (+ (.args s) (.vars s)) (.height s)))]
+      (let [y (val-at s i)]
+        (when (or (= i k) (or (= (.of y) k) (and (>= of 0) (or (= i of) (= (.of y) of)))))
+          (do (set! (.type (elem (field s vals) i)) (.type x))
+              (set! (.v (elem (field s vals) i)) (.v x))
+              (set! (.k (elem (field s vals) i)) (.k x))
+              (set! (.shape (elem (field s vals) i)) (.shape x))))))))
+
+;;; Variable `k` gets `x`, which is on the stack no more.
+(defn assign! [(b (ptr Build)) (s (ptr Scope)) (k i64) (x Val)] (-> void)
+  (if (framed? s k)
+      (let [y (owned! b x) base (place-base b s k) off (place-offset s k)]
+        (settle! b s)
+        (let [old (read-val! b base off SLOT OWNED)]
+          (write-val! b base off y SLOT)
+          (release! b old)))
+      (when (not (and (= (.own x) LENT) (= (.of x) k)))
+        (let [y (owned! b x) old (look! b s k) (mut kept) (or (!= (.own old) OWNED) (not (may-count? (.type old))))]
+          ; What was lent of the old value keeps it, the first with the variable's own count.
+          (for [i (range (+ (.args s) (.vars s)) (+ (+ (.args s) (.vars s)) (.height s)))]
+            (let [z (val-at s i)]
+              (when (and (= (.own z) LENT) (= (.of z) k))
+                (when kept (retain! b z))
+                (set! kept true)
+                (set! (.own (elem (field s vals) i)) OWNED))
+              (when (= (.of z) k) (set! (.of (elem (field s vals) i)) -1))))
+          (put-val! s k y)
+          (when (not kept) (do (settle! b s) (release! b old)))))))
+;;; What variable `k` has, on top.
+(defn push-variable! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64)] (-> void)
+  (if (framed? s k)
+      (push-val! s (expect! b s pc pc (read-val! b (place-base b s k) (place-offset s k) SLOT FRESH)))
+      (let [x (look! b s k) (mut y) x]
+        (set! (.own y) (if (= (.own x) HELD) HELD LENT))
+        (set! (.of y) k)
+        (push-val! s y))))
+
+;;; ---- leaving -------------------------------------------------------------------------------------------
+;;; The frame has everything, `h` on its stack, as the interpreter has it.
+(defn write-frame! [(b (ptr Build)) (s (ptr Scope)) (h i64)] (-> void)
+  (for [k (range 0 (+ (+ (.args s) (.vars s)) h))]
+    (let [x (val-at s k)]
+      (when (not (or (= (.own x) FRAME) (fixed? s k)))
+        (when (and (!= (.own x) OWNED) (may-count? (.type x))) (retain! b x))
+        (write-val! b (place-base b s k) (place-offset s k) x SLOT)))))
+(defn go-out! :cc (cc/NativeCc::C) [(b (ptr Build)) (how i64) (pc i64) (h i64)] (-> void)
+  (write-frame! b (scope-of b) h)
+  (out! b how pc h))
+;;; First code goes on from `pc`, which is told that better code could not.
+(defn stop! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> void)
+  (let [at (address! b (index (.stops (.fun s)) pc))]
+    (cir/store-mem! (.f b) at (op2 b cop/OP-ADD (cir/load-mem! (.f b) cop/T-I64 at 0 4 true) (const! b 1)) 0 4)
+    (write-frame! b s (.height s))
+    (store-to! b (.st b) (known ST-PC) (code-place! b pc))
+    (store-to! b (.st b) (known ST-SP) (op2 b cop/OP-ADD (.stack b) (const! b (* 16 (.height s)))))
+    (cir/ret1! (.f b) (address! b (.version b)))))
+;;; Goes on if `c`; if not first code does from `pc`, where everything is as it is here.
+(defn need! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (c u32)] (-> void)
+  (let [on (block! b) same (and (= (.exit-pc s) pc) (= (.exit-stamp s) (.stamp s)))
+        off (if same (.exit s) (cold! b))]
+    (if! b c on off)
+    (when (not same)
+      (at! b off)
+      (stop! b s pc)
+      (set! (.exit s) off)
+      (set! (.exit-pc s) pc)
+      (set! (.exit-stamp s) (.stamp s)))
+    (at! b on)))
+
+;;; ---- types that were seen --------------------------------------------------------------------------------
+(defn bit-of [(k i64)] (-> i64) (<< 1 (+ k 9)))
+(defn type-seen [(got i64)] (-> i64)
+  (cond (= got (bit-of INT)) WHOLE
+        (and (!= (& got (bit-of FLOAT)) 0) (= (| got (bit-of INT)) (| (bit-of INT) (bit-of FLOAT)))) DOUBLE
+        (= got (bit-of BOOL)) TRUTH
+        (= got (bit-of OBJECT)) THING
+        (= got (bit-of STRING)) TEXT
+        :else ANY))
+;;; `x`, of any type, as one of `t`; where it is not, `off` is gone to. No more is done to it.
+(defn as-type! [(b (ptr Build)) (x Val) (t i64) (off u32)] (-> Val)
+  (let [(mut y) x f (.f b)]
+    (set! (.type y) t)
+    (cond
+      (or (= t ANY) (= t (.type x))) (do (set! (.type y) (.type x)))
+      (and (= t DOUBLE) (= (.type x) WHOLE)) (set! (.v y) (cir/op1! f cop/OP-SITOFP cop/T-F64 (.v x) 0 0))
+      (= t DOUBLE)
+        (let [r (cir/new-var! f cop/T-F64) float (block! b) other (block! b) int (block! b) on (block! b)]
+          (if! b (compare b cir/P-EQ (.k x) (const! b FLOAT)) float other)
+          (at! b float)
+          (cir/def-var! f r (as-double b (.v x)))
+          (br! b on)
+          (at! b other)
+          (if! b (compare b cir/P-EQ (.k x) (const! b INT)) int off)
+          (at! b int)
+          (cir/def-var! f r (cir/op1! f cop/OP-SITOFP cop/T-F64 (sext! b (.v x)) 0 0))
+          (br! b on)
+          (at! b on)
+          (set! (.v y) (cir/use-var! f r)))
+      :else
+        (let [on (block! b)]
+          (if! b (compare b cir/P-EQ (.k x) (const! b (kind-of-type t))) on off)
+          (at! b on)
+          (when (or (= t WHOLE) (= t TRUTH)) (set! (.v y) (sext! b (.v x))))))
+    (when (!= (.type y) ANY) (set! (.k y) (cir/none)))
+    y))
+(defn can-be? [(x Val) (t i64)] (-> bool) (or (= (.type x) t) (or (= (.type x) ANY) (and (= t DOUBLE) (= (.type x) WHOLE)))))
+;;; Place `k` as a value of type `t`: first code goes on from `pc` if it is none.
+(defn need-type! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64) (t i64)] (-> Val)
+  (let [x (look! b s k)]
+    (cond (= (.type x) t) x
+          (not (can-be? x t)) (panic "a value is needed as what it cannot be")
+          :else
+            (let [off (cold! b) y (as-type! b x t off) on (block! b)]
+              (br! b on)
+              (at! b off)
+              (if (= (.type x) WHOLE) (cir/unreachable! (.f b)) (stop! b s pc))
+              (at! b on)
+              ; An integer stays one for whoever else has it.
+              (when (= (.type x) ANY) (narrow! s k y))
+              y))))
+;;; What the instruction at `pc` gives, as what it gave so far. If it is something else first code goes
+;;; on from `on-from`, where all is as it is here.
+(defn expect! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (on-from i64) (x Val)] (-> Val)
+  (let [t (type-seen (.got (seen s pc)))]
+    (if (or (= t ANY) (!= (.type x) ANY))
+        x
+        (let [off (cold! b) y (as-type! b x t off) on (block! b)]
+          (br! b on)
+          (at! b off)
+          (note-kind! b (.fun s) pc (.k x))
+          (stop! b s on-from)
+          (at! b on)
+          y))))
+;;; The same of what is on top already, once the instruction is done.
+(defn expect-top! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (next i64)] (-> void)
+  (let [y (expect! b s pc next (top! b s 0))] (put-val! s (place-of-stack s 0) y)))
+
+;;; ---- from block to block ------------------------------------------------------------------------------------
+(defn meet [(x i64) (y i64)] (-> i64)
+  (cond (= x NOTHING) y (= y NOTHING) x (= x y) x
+        (and (or (= x WHOLE) (= x DOUBLE)) (or (= y WHOLE) (= y DOUBLE))) DOUBLE
+        :else ANY))
+(defn block-of [(s (ptr Scope)) (pc i64)] (-> i64) (cast i64 (load (index (.number s) pc))))
+(defn live? [(s (ptr Scope)) (n i64) (k i64)] (-> bool)
+  (or (stack-place? s k) (!= (load (index (.live s) (cell s n k))) (: 0 u8))))
+(defn variable! [(b (ptr Build)) (all (mut (ArrayList u32))) (k i64) (type i64)] (-> u32)
+  (when (none? (get (load all) k)) (set! (mut all) k (cir/new-var! (.f b) type)))
+  (get (load all) k))
+
+;;; From here to block `n`, which has `types`.
+(defn arrive! [(b (ptr Build)) (s (ptr Scope)) (n i64)] (-> void)
+  (let [f (.f b) pc (get (.starts s) n) all (+ (+ (.args s) (.vars s)) (.height s))]
+    ; First what may stop it,
+    (for [k (range 0 all)]
+      (let [t (cast i64 (load (index (.types s) (cell s n k)))) x (val-at s k)]
+        (when (and (not (framed? s k)) (!= t NOTHING))
+          (let [x (look! b s k)]
+            (when (and (= (.type x) ANY) (!= t ANY)) (need-type! b s pc k t))
+            (do)))))
+    ; then what happens,
+    (for [k (range 0 all)]
+      (let [t (cast i64 (load (index (.types s) (cell s n k))))]
+        (when (and (not (framed? s k)) (and (!= t NOTHING) (stack-place? s k))) (put-val! s k (owned! b (val-at s k))))))
+    (for [k (range 0 (+ (.args s) (.vars s)))]
+      (when (and (not (framed? s k)) (and (not (fixed? s k)) (= (load (index (.types s) (cell s n k))) (cast u8 NOTHING))))
+        (let [x (look! b s k)]
+          (put-val! s k (val NOTHING (cir/none)))
+          (when (= (.own x) OWNED) (release! b x)))))
+    ; then how it is there.
+    (for [k (range 0 all)]
+      (let [t (cast i64 (load (index (.types s) (cell s n k)))) x (val-at s k)]
+        (when (and (not (framed? s k)) (!= t NOTHING))
+          (cond (= t DOUBLE) (cir/def-var! f (variable! b (field s double) k cop/T-F64) (.v (as-type! b x DOUBLE (cir/none))))
+                :else (do (cir/def-var! f (variable! b (field s whole) k cop/T-I64) (word-in b x))
+                          (when (= t ANY) (cir/def-var! f (variable! b (field s kind) k cop/T-I64) (kind-in b x))))))))
+    (br! b (get (.blocks s) n))))
+
+(defn snapshot [(s (ptr Scope))] (-> (ptr Val))
+  (let [all (+ (+ (.args s) (.vars s)) (.height s)) at (zeros [Val] all)]
+    (for [k (range 0 all)] (store! (index at k) (val-at s k)))
+    at))
+(defn restore! [(s (ptr Scope)) (from (ptr Val)) (h i64)] (-> void)
+  (changed! s)
+  (set! (.height s) h)
+  (for [k (range 0 (+ (+ (.args s) (.vars s)) h))] (set! (field s vals) k (load (index from k)))))
+;;; On in a block of its own, which is gone on with later.
+(defn away! [(b (ptr Build))] (-> u32) (let [x (block! b)] (br! b x) x))
+;;; From instruction `pc` to block at `to`. What is known stays as it is.
+(defn go-to! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (to i64)] (-> void)
+  (let [n (block-of s to)]
+    (if (> to pc)
+        (do (push! (field s ways) (Way :block (away! b) :vals (snapshot s) :next (get (.firsts s) n)))
+            (set! (field s firsts) n (- (len (.ways s)) 1)))
+        (let [was (snapshot s) h (.height s)]
+          (settle! b s)
+          (poll! b to h)
+          (set! (index (.reaches s) n) (: 1 u8))
+          (for [k (range 0 (+ (+ (.args s) (.vars s)) h))]
+            (when (live? s n k)
+              (let [at (index (.found s) (cell s n k))] (store! at (cast u8 (meet (cast i64 (load at)) (.type (val-at s k))))))))
+          ; Nothing went there in this pass yet if only this does: the next pass knows.
+          (if (none? (get (.blocks s) n)) (cir/unreachable! (.f b)) (arrive! b s n))
+          (restore! s was h)
+          (free-memory (p/cast (ptr u8) was))))))
+
+;;; Begins block `n`; false if nothing comes there.
+(defn begin! [(b (ptr Build)) (s (ptr Scope)) (n i64)] (-> bool)
+  (let [pc (get (.starts s) n) h (height-at (.fun s) pc) all (+ (+ (.args s) (.vars s)) h)
+        way (get (.firsts s) n) round (!= (load (index (.reached s) n)) (: 0 u8)) loops (loop? (.fun s) pc) f (.f b)]
+    (cond
+      (and (< way 0) (not round)) false
+      (and (and (>= way 0) (not round)) (and (not loops) (< (.next (get (.ways s) way)) 0)))
+        (let [w (get (.ways s) way)]
+          (at! b (.block w))
+          (restore! s (.vals w) h)
+          true)
+      :else
+        (let [here (block! b)]
+          (set! (.height s) h)
+          (for [k (range 0 all)]
+            (let [(mut t) NOTHING (mut w) way back (cast i64 (load (index (.back s) (cell s n k))))]
+              (while (>= w 0) (do (set! t (meet t (.type (load (index (.vals (get (.ways s) w)) k))))) (set! w (.next (get (.ways s) w)))))
+              ; What is a number each time round is made one on the way in, if that ever worked.
+              (set! t (if (and (and (.forcing s) (= t ANY)) (and (< (stopped s pc) 2) (or (= back WHOLE) (or (= back DOUBLE) (= back THING))))) back (meet t back)))
+              (store! (index (.types s) (cell s n k)) (cast u8 (if (or (live? s n k) (fixed? s k)) t NOTHING)))))
+          (set! (field s blocks) n here)
+          (let [(mut w) way]
+            (while (>= w 0)
+              (let [x (get (.ways s) w)]
+                (at! b (.block x))
+                (restore! s (.vals x) h)
+                (arrive! b s n)
+                (set! w (.next x)))))
+          (at! b here)
+          (changed! s)
+          (set! (.height s) h)
+          (for [k (range 0 all)]
+            (let [t (cast i64 (load (index (.types s) (cell s n k))))]
+              (set! (field s vals) k
+                    (cond (framed? s k) (Val :type ANY :v (cir/none) :k (cir/none) :own FRAME :of -1 :shape 0)
+                          (= t NOTHING) (val NOTHING (cir/none))
+                          :else (Val :type t :v (cir/use-var! f (if (= t DOUBLE) (variable! b (field s double) k cop/T-F64) (variable! b (field s whole) k cop/T-I64)))
+                                     :k (if (= t ANY) (cir/use-var! f (variable! b (field s kind) k cop/T-I64)) (cir/none))
+                                     :own (if (fixed? s k) HELD OWNED) :of -1 :shape 0)))))
+          true))))
+
+;;; ---- numbers ---------------------------------------------------------------------------------------------------
+(defn number-type? [(t i64)] (-> bool) (or (= t WHOLE) (= t DOUBLE)))
+(defn drop-two! [(s (ptr Scope))] (-> void) (changed! s) (set! (.height s) (- (.height s) 2)))
+(defn fits! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (r u32)] (-> void) (need! b s pc (compare b cir/P-EQ (sext! b r) r)))
+
+;;; How the two operands of the instruction at `pc` were: WHOLE, DOUBLE, ANY if they were something else as
+;;; well, NOTHING if it was never come to.
+(defn operands [(b (ptr Build)) (s (ptr Scope)) (pc i64) (o i64)] (-> i64)
+  (let [x (.type (top! b s 1)) y (.type (top! b s 0)) site (seen s pc)
+        whole (and (= x WHOLE) (= y WHOLE)) numbers (and (number-type? x) (number-type? y))
+        divides (or (= o op/DIV) (= o op/POW))]
+    (cond (and numbers (or divides (not whole))) DOUBLE
+          (and whole (not (seen? site OVER))) (if (>= (stopped s pc) 2) DOUBLE WHOLE)
+          whole DOUBLE
+          (seen? site OTHER) ANY
+          (or (not (or (= x ANY) (number-type? x))) (not (or (= y ANY) (number-type? y)))) ANY
+          (or (seen? site FLOATS) (seen? site OVER)) DOUBLE
+          (seen? site INTS) WHOLE
+          :else NOTHING)))
+
+;;; False if it is not known here how to go on.
+(defn arithmetic! [(b (ptr Build)) (s (ptr Scope)) (o i64) (pc i64)] (-> i64)
+  (let [f (.f b) how (operands b s pc o) i (place-of-stack s 1) j (place-of-stack s 0) site (seen s pc) compares (is-compare? o)
+        rest (and (= o op/MOD) (< (stopped s pc) 2))]
+    (cond
+      (= how NOTHING) (do (stop! b s pc) LEAVES)
+      (= how ANY) (if compares (equal! b s o pc) (by-first! b s pc))
+      ; A remainder of integers is one, but for one of 0 of what was below it.
+      (or (= how WHOLE) (and rest (and (= how DOUBLE) (and (not (seen? site FLOATS)) (and (!= (.type (val-at s i)) DOUBLE) (!= (.type (val-at s j)) DOUBLE))))))
+        (let [m (.v (need-type! b s pc i WHOLE)) n (.v (need-type! b s pc j WHOLE))]
+          (cond
+            compares (do (drop-two! s) (push-val! s (val TRUTH (compare b (int-predicate o) m n))))
+            (= o op/MOD)
+              (do (need! b s pc (compare b cir/P-SGT n (const! b 0)))
+                  (when (not (seen? site OVER)) (need! b s pc (compare b cir/P-SGE m (const! b 0))))
+                  (let [r (op2 b cop/OP-SREM m n)]
+                    (when (seen? site OVER)
+                      (need! b s pc (op2 b cop/OP-OR (compare b cir/P-NE r (const! b 0)) (compare b cir/P-SGE m (const! b 0)))))
+                    (drop-two! s)
+                    (push-val! s (val WHOLE r))))
+            :else
+              (let [r (op2 b (cond (= o op/ADD) cop/OP-ADD (= o op/SUB) cop/OP-SUB :else cop/OP-MUL) m n)]
+                (fits! b s pc r)
+                (when (= o op/MUL)
+                  (need! b s pc (op2 b cop/OP-OR (compare b cir/P-NE r (const! b 0)) (compare b cir/P-SGE (op2 b cop/OP-OR m n) (const! b 0)))))
+                (drop-two! s)
+                (push-val! s (val WHOLE (sext! b r)))))
+          ON)
+      :else
+        (let [m (.v (need-type! b s pc i DOUBLE)) n (.v (need-type! b s pc j DOUBLE))]
+          (drop-two! s)
+          (push-val! s
+            (cond compares (val TRUTH (cir/op2! f cop/OP-FCMP cop/T-I64 m n (float-predicate o) 0))
+                  (or (= o op/MOD) (= o op/POW)) (val DOUBLE (as-double b (call-doubles! b (if (= o op/MOD) F-FMOD F-POW) m n)))
+                  :else (val DOUBLE (cir/op2! f (cond (= o op/ADD) cop/OP-FADD (= o op/SUB) cop/OP-FSUB (= o op/MUL) cop/OP-FMUL :else cop/OP-FDIV) cop/T-F64 m n 0 0))))
+          ON))))
+;;; A C function of two doubles: its result's bits.
+(defn call-doubles! [(b (ptr Build)) (which i64) (m u32) (n u32)] (-> u32)
+  (let [heap (malloc-allocator) (mut all) (ArrayList::new [u32] heap) (mut flags) (ArrayList::new [u32] heap) (mut types) (ArrayList::new [u8] heap)]
+    (push! (mut all) m) (push! (mut all) n)
+    (push! (mut flags) (: 0 u32)) (push! (mut flags) (: 0 u32))
+    (push! (mut types) (cast u8 cop/T-F64))
+    (let [c (cir/call! (.f b) (load (index (.symbols b) which)) (cir/none) (p/cast (ptr (ArrayList u32)) (mut all)) (p/cast (ptr (ArrayList u32)) (mut flags)) (p/cast (ptr (ArrayList u8)) (mut types)) false)]
+      (free! (mut all)) (free! (mut flags)) (free! (mut types))
+      (as-bits b c))))
+
+;;; Place `k` as 32 bits of an integer, as | and its like take it.
+(defn need-bits! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64) (double bool)] (-> u32)
+  (let [x (look! b s k)]
+    (cond (or (= (.type x) WHOLE) (= (.type x) TRUTH)) (.v x)
+          (and (not double) (!= (.type x) DOUBLE)) (.v (need-type! b s pc k WHOLE))
+          :else
+            ; Beyond 64 bits it would have to be found another way.
+            (let [d (.v (need-type! b s pc k DOUBLE)) w (cir/op1! (.f b) cop/OP-FPTOSI cop/T-I64 d 64 0)]
+              (need! b s pc (compare b cir/P-ULT (op2 b cop/OP-ADD w (const! b (<< 1 62))) (const! b (<< 1 63))))
+              (sext! b w)))))
+(defn bitwise! [(b (ptr Build)) (s (ptr Scope)) (o i64) (pc i64)] (-> i64)
+  (let [site (seen s pc) i (place-of-stack s 1) j (place-of-stack s 0) x (.type (look! b s i)) y (.type (look! b s j))
+        known-both (and (or (number-type? x) (= x TRUTH)) (or (number-type? y) (= y TRUTH)))]
+    (cond
+      (and (not known-both) (and (seen? site OTHER) (or (not (or (= x ANY) (number-type? x))) (or (not (or (= y ANY) (number-type? y))) (>= (stopped s pc) 2))))) (by-first! b s pc)
+      (and (not known-both) (not (or (seen? site INTS) (seen? site OTHER)))) (do (stop! b s pc) LEAVES)
+      (and (not known-both) (not (and (can-be? (val-at s i) DOUBLE) (can-be? (val-at s j) DOUBLE)))) (by-first! b s pc)
+      :else
+        (let [m (need-bits! b s pc i (seen? site OTHER)) n (need-bits! b s pc j (seen? site OTHER)) r (bits! b o m n)
+              big (and (= o op/SHR) (seen? site OVER))]
+          (when (and (= o op/SHR) (not big)) (need! b s pc (compare b cir/P-SGE (sext! b r) (const! b 0))))
+          (drop-two! s)
+          (push-val! s (if big (val DOUBLE (cir/op1! (.f b) cop/OP-SITOFP cop/T-F64 r 0 0)) (val WHOLE (sext! b r))))
+          ON))))
+
+;;; ---- the same, or not --------------------------------------------------------------------------------------------
+(defn equal! [(b (ptr Build)) (s (ptr Scope)) (o i64) (pc i64)] (-> i64)
+  (let [x (top! b s 1) y (top! b s 0)
+        strict (or (= o op/STRICT-EQ) (= o op/STRICT-NEQ)) not-equal (or (= o op/STRICT-NEQ) (= o op/NEQ))
+        swap (or (= (.type x) NONE) (or (= (.type x) NIL) (or (= (.type x) THING) (= (.type x) TRUTH))))
+        x1 (if swap x y) y1 (if swap y x) t (.type x1)]
+    (cond
+      (not (or strict not-equal)) (by-first! b s pc)
+      (and strict (or (= t NONE) (or (= t NIL) (or (= t THING) (= t TRUTH)))))
+        (let [k (compare b cir/P-EQ (kind-in b y1) (const! b (kind-of-type t)))
+              c (cond (or (= t NONE) (= t NIL)) k
+                      (= t THING) (op2 b cop/OP-AND k (compare b cir/P-EQ (.v x1) (word-in b y1)))
+                      :else (op2 b cop/OP-AND k (compare b cir/P-EQ (.v x1) (sext! b (word-in b y1)))))]
+          (pop-val! b s)
+          (pop-val! b s)
+          (push-val! s (val TRUTH (if not-equal (op2 b cop/OP-XOR c (const! b 1)) c)))
+          (let-go! b s x)
+          (let-go! b s y)
+          ON)
+      :else (by-first! b s pc))))
+
+;;; Whether place `k` counts as true. It stays there.
+(defn truth-of! [(b (ptr Build)) (s (ptr Scope)) (k i64)] (-> u32)
+  (let [x (look! b s k) t (.type x) f (.f b)]
+    (cond
+      (or (= t WHOLE) (= t TRUTH)) (compare b cir/P-NE (.v x) (const! b 0))
+      (= t DOUBLE) (cir/op2! f cop/OP-FCMP cop/T-I64 (.v x) (cir/const! f cop/T-F64 0 0) cir/F-ONE 0)
+      (or (= t NONE) (= t NIL)) (const! b 0)
+      (= t THING) (real! b (.v x))
+      :else
+        (let [r (cir/new-var! f cop/T-I64) low (block! b) high (block! b) object (block! b) other (block! b) on (block! b)]
+          (if! b (compare b cir/P-ULE (kind-in b x) (const! b UNDEFINED)) low high)
+          (at! b low)
+          (cir/def-var! f r (compare b cir/P-NE (sext! b (word-in b x)) (const! b 0)))
+          (br! b on)
+          (at! b high)
+          (if! b (compare b cir/P-EQ (kind-in b x) (const! b OBJECT)) object other)
+          (at! b object)
+          (cir/def-var! f r (real! b (word-in b x)))
+          (br! b on)
+          (at! b other)
+          (cir/def-var! f r (sext! b (call! b (load (index (.symbols b) F-TRUTH)) [(.ctx b) (word-in b x) (kind-in b x)])))
+          (br! b on)
+          (at! b on)
+          (cir/use-var! f r)))))
+;;; All objects are true but one of browsers' that says it is undefined.
+(defn real! [(b (ptr Build)) (o u32)] (-> u32)
+  (let [v (cir/load-mem! (.f b) cop/T-I64 o (known O-ODD) 1 false)]
+    (cir/keeps! (.f b) v FIXED)
+    (compare b cir/P-EQ (op2 b cop/OP-AND v (const! b (known ODD-BIT))) (const! b 0))))
+
+;;; ---- by first code's own way ----------------------------------------------------------------------------------------
+;;; The stack is in the frame, and the instruction done there as first code does it.
+(const LEAVES 0)
+(const ON 1)
+(defn write-stack! [(b (ptr Build)) (s (ptr Scope))] (-> void)
+  (for [i (range 0 (.height s))]
+    (let [k (+ (+ (.args s) (.vars s)) i) x (val-at s k)]
+      (when (!= (.own x) FRAME)
+        (let [y (owned! b x) (mut z) y]
+          (write-val! b (.stack b) (* 16 i) y SLOT)
+          (set! (.own z) FRAME)
+          (set! (.v z) (cir/none))
+          (set! (.k z) (cir/none))
+          (put-val! s k z))))))
+(defn by-first! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> i64)
+  (write-stack! b s)
+  (let [f (.fun s) o (byte-at (.code f) pc) h (.height s) next (+ pc (size-of o))
+        on (first/instruction! b pc h)
+        kept (- h (+ (pops o) (call-count (.code f) pc)))]
+    (if (not on)
+        LEAVES
+        (do
+          (forget-shapes! s)
+          (set! (.height s) (height-at f next))
+          (for [i (range (max kept 0) (.height s))]
+            (put-val! s (+ (+ (.args s) (.vars s)) i) (Val :type ANY :v (cir/none) :k (cir/none) :own FRAME :of -1 :shape 0)))
+          (when (first/gives? f pc) (expect-top! b s pc next))
+          ON))))
+
+;;; ---- properties ---------------------------------------------------------------------------------------------------------
+(defn shape-in [(b (ptr Build)) (o u32)] (-> u32) (get! b o (known O-SHAPE) SHAPES))
+(defn word! [(b (ptr Build)) (w u64)] (-> u32) (const! b (p/cast i64 w)))
+;;; Where the property is in the object at place `k`, which had one shape so far.
+(defn property! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64) (i i64)] (-> u32)
+  (let [site (seen s pc) o (need-type! b s pc k THING) shape (load (index (field site shapes) i)) holder (load (index (field site holders) i))
+        has (if (= holder 0) (.v o) (word! b holder))]
+    (when (!= (.shape o) shape)
+      (need! b s pc (compare b cir/P-EQ (shape-in b (.v o)) (word! b shape)))
+      (let [(mut y) (val-at s k)] (set! (.shape y) shape) (narrow! s k y)))
+    (when (!= holder 0) (need! b s pc (compare b cir/P-EQ (shape-in b has) (word! b (load (index (field site holder-shapes) i))))))
+    (op2 b cop/OP-ADD (get! b has (known O-PROPS) PROPS) (const! b (* (known PROPERTY-SIZE) (load (index (field site places) i)))))))
+;;; The same where it had several.
+(defn one-of-properties! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64)] (-> u32)
+  (let [f (.f b) site (seen s pc) o (.v (need-type! b s pc k THING)) n (kinds site) r (cir/new-var! f cop/T-I64) on (block! b) shape (shape-in b o)]
+    (for [i (range 0 n)]
+      (let [yes (block! b) no (block! b) holder (load (index (field site holders) i)) c (compare b cir/P-EQ shape (word! b (load (index (field site shapes) i))))]
+        (if (= i (- n 1)) (do (need! b s pc c) (br! b yes)) (if! b c yes no))
+        (at! b yes)
+        (let [has (if (= holder 0) o (word! b holder))]
+          (when (!= holder 0) (do (set! (.exit-pc s) -1) (need! b s pc (compare b cir/P-EQ (shape-in b has) (word! b (load (index (field site holder-shapes) i)))))))
+          (cir/def-var! f r (op2 b cop/OP-ADD (get! b has (known O-PROPS) PROPS) (const! b (* (known PROPERTY-SIZE) (load (index (field site places) i)))))))
+        (br! b on)
+        (set! (.exit-pc s) -1)
+        (when (< i (- n 1)) (at! b no))))
+    (at! b on)
+    (set! (.exit-pc s) -1)
+    (cir/use-var! f r)))
+(defn some-property! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64)] (-> u32)
+  (if (= (kinds (seen s pc)) 1) (property! b s pc k 0) (one-of-properties! b s pc k)))
+(defn never? [(site (ptr Site))] (-> bool) (and (= (kinds site) 0) (and (= (.many site) 0) (not (seen? site OTHER)))))
+(defn plain-shapes? [(s (ptr Scope)) (pc i64)] (-> bool)
+  (let [site (seen s pc)] (and (> (kinds site) 0) (and (= (.many site) 0) (and (not (seen? site OTHER)) (< (stopped s pc) 3))))))
+
+(defn get-field! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (keep bool)] (-> i64)
+  (let [k (place-of-stack s 0) x (look! b s k)]
+    (cond
+      (never? (seen s pc)) (do (stop! b s pc) LEAVES)
+      (or (not (plain-shapes? s pc)) (not (can-be? x THING))) (by-first! b s pc)
+      :else
+        (let [at (some-property! b s pc k) r (expect! b s pc pc (read-val! b at 0 PROPERTY FRESH))]
+          (if keep
+              (push-val! s r)
+              (let [o (pop-val! b s)] (push-val! s r) (let-go! b s o)))
+          ON))))
+(defn put-field! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> i64)
+  (let [k (place-of-stack s 1) x (look! b s k)]
+    (cond
+      (and (never? (seen s pc)) (< (stopped s pc) 2)) (do (stop! b s pc) LEAVES)
+      (or (not (plain-shapes? s pc)) (not (can-be? x THING))) (by-first! b s pc)
+      :else
+        (let [at (some-property! b s pc k)]
+          (store-val! b s at PROPERTY)
+          (let-go! b s (pop-val! b s))
+          ON))))
+;;; What is on top goes to `at`, and what was there goes.
+(defn store-val! [(b (ptr Build)) (s (ptr Scope)) (at u32) (what i64)] (-> void)
+  (let [y (owned! b (pop-val! b s))]
+    (settle! b s)
+    (let [old (read-val! b at 0 what OWNED)]
+      (write-val! b at 0 y what)
+      (release! b old))))
+
+;;; ---- elements -----------------------------------------------------------------------------------------------------------------
+;;; Where the element is; the array is at place `k` and which one at the next.
+(defn element! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64)] (-> u32)
+  (let [f (.f b) o (.v (need-type! b s pc k THING)) x (look! b s (+ k 1))
+        i (if (= (.type x) DOUBLE)
+              (let [w (cir/op1! f cop/OP-FPTOSI cop/T-I64 (.v x) 32 0)]
+                (need! b s pc (cir/op2! f cop/OP-FCMP cop/T-I64 (cir/op1! f cop/OP-SITOFP cop/T-F64 w 0 0) (.v x) cir/F-OEQ 0))
+                w)
+              (.v (need-type! b s pc (+ k 1) WHOLE)))
+        class (cir/load-mem! f cop/T-I64 o (known O-CLASS) 2 false)
+        count (cir/load-mem! f cop/T-I64 o (known O-COUNT) 4 false)]
+    (cir/keeps! f class FIXED)
+    (cir/keeps! f count ELEMENTS)
+    (need! b s pc (compare b cir/P-EQ class (const! b (known CLASS-ARRAY))))
+    (need! b s pc (compare b cir/P-ULT i count))
+    (op2 b cop/OP-ADD (get! b o (known O-VALUES) ELEMENTS) (op2 b cop/OP-SHL i (const! b 4)))))
+(defn elements? [(b (ptr Build)) (s (ptr Scope)) (pc i64) (down i64)] (-> bool)
+  (let [site (seen s pc) i (.type (top! b s down))]
+    (and (and (seen? site INTS) (or (not (seen? site OTHER)) (= (stopped s pc) 0)))
+         (and (< (stopped s pc) 3) (and (can-be? (top! b s (+ down 1)) THING) (or (= i ANY) (number-type? i)))))))
+(defn unseen? [(site (ptr Site))] (-> bool) (and (not (seen? site INTS)) (not (seen? site OTHER))))
+(defn get-element! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (keep bool)] (-> i64)
+  (cond
+    (unseen? (seen s pc)) (do (stop! b s pc) LEAVES)
+    (not (elements? b s pc 0)) (by-first! b s pc)
+    :else
+      (let [at (element! b s pc (place-of-stack s 1)) r (expect! b s pc pc (read-val! b at 0 ELEMENT FRESH))]
+        (pop-val! b s)
+        (if keep
+            (push-val! s r)
+            (let [o (pop-val! b s)] (push-val! s r) (let-go! b s o)))
+        ON)))
+(defn put-element! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> i64)
+  (cond
+    (unseen? (seen s pc)) (do (stop! b s pc) LEAVES)
+    (not (elements? b s pc 1)) (by-first! b s pc)
+    :else
+      (let [at (element! b s pc (place-of-stack s 2))]
+        (store-val! b s at ELEMENT)
+        (pop-val! b s)
+        (let-go! b s (pop-val! b s))
+        ON)))
+
+;;; ---- calls ------------------------------------------------------------------------------------------------------------------------
+(defn call-of! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (o i64) (n i64)] (-> i64)
+  (let [ways (cond (= o op/CALL) 1 :else 2) base (- (.height s) (+ n ways)) next (next-of b pc)]
+    (settle! b s)
+    ; What is called has the arguments from us, and gives none of them back.
+    (for [i (range base (.height s))]
+      (let [k (+ (+ (.args s) (.vars s)) i) x (val-at s k)]
+        (when (!= (.own x) FRAME) (write-val! b (.stack b) (* 16 i) x SLOT))))
+    (let [r (if (= o op/CALL-CONSTRUCTOR)
+                (ask-for! b F-INVOKE-NEW pc (.height s) [(const! b n) (const! b (known COPY-ARGS))])
+                (ask-for! b F-INVOKE pc (.height s) [(const! b n) (const! b (- ways 1)) (const! b (known COPY-ARGS))]))
+          off (cold! b) on (block! b)]
+      (if! b (compare b cir/P-SLT r (const! b 0)) off on)
+      (at! b off)
+      (spoiled! b s base pc)
+      (at! b on))
+    (forget-shapes! s)
+    (let [given (read-val! b (.stack b) (* 16 base) SLOT OWNED)]
+      ; The first of them has the result in its place in the frame.
+      (let [(mut all) (ArrayList::new [Val] (malloc-allocator))]
+        (for [i (range base (.height s))]
+          (let [x (val-at s (+ (+ (.args s) (.vars s)) i))]
+            (push! (mut all) (if (= (.own x) FRAME) (panic "a call's operand is still in the frame") x))))
+        (set! (.height s) base)
+        (push-val! s given)
+        (for [x all] (let-go! b s x))
+        (free! (mut all))))
+    (expect-top! b s pc next)
+    ON))
+;;; What was called threw. What is the first of the operands in the frame is not that any more.
+(defn spoiled! [(b (ptr Build)) (s (ptr Scope)) (base i64) (pc i64)] (-> void)
+  (leave! b THROWN (next-of b pc) (.height s)))
+
+(defn return! [(b (ptr Build)) (s (ptr Scope)) (x Val)] (-> void)
+  (let [y (owned! b x) (mut kept) false]
+    (settle! b s)
+    (write-val! b (.st b) (known ST-RET) y STATE)
+    ; What a loop over something leaves there.
+    (while (> (.height s) 0) (let-go! b s (pop-val! b s)))
+    (for [k (range 0 (+ (.args s) (.vars s)))]
+      (cond (framed? s k) (when (>= k (.args s)) (set! kept true))
+            (fixed? s k) (do)
+            ; An argument goes back to where it is freed from.
+            (< k (.args s)) (write-val! b (.args b) (* 16 k) (look! b s k) SLOT)
+            :else (let-go! b s (look! b s k))))
+    (when kept
+      (for [k (range (.args s) (+ (.args s) (.vars s)))]
+        (when (not (framed? s k)) (set-to! b (.vars b) (+ (place-offset s k) 8) (const! b UNDEFINED) SLOT))))
+    (store-to! b (.st b) (known ST-SP) (if kept (.stack b) (.vars b)))
+    (cir/ret1! (.f b) (const! b DONE))))
+
+;;; ---- one instruction ----------------------------------------------------------------------------------------------------------------
+;;; Moves of the stack: `from` says of each place from the top down how far down it was. What is there twice
+;;; is counted for the second.
+(defn move! [(b (ptr Build)) (s (ptr Scope)) (takes i64) (from (slice i64))] (-> void)
+  (let [(mut was) (ArrayList::new [Val] (malloc-allocator)) (mut used) 0]
+    (for [d (range 0 takes)] (push! (mut was) (top! b s d)))
+    (set! (.height s) (- (.height s) takes))
+    (for [i (range 0 (len from))]
+      (let [d (get from (- (- (len from) 1) i)) x (get was d)]
+        (if (and (!= (& used (<< 1 d)) 0) (= (.own x) OWNED))
+            (do (when (may-count? (.type x)) (retain! b x)) (push-val! s x))
+            (push-val! s x))
+        (set! used (| used (<< 1 d)))))
+    (free! (mut was))))
+
+(defn step! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64) (by i64)] (-> i64)
+  ; What place `k` is with `by` more, on top; or LEAVES or 2 if it is no number.
+  (let [x (look! b s k) site (seen s pc) t (.type x)
+        odd (or (seen? site OTHER) (seen? site OVER))
+        how (cond (= t DOUBLE) DOUBLE
+                  (= t WHOLE) (if (or (seen? site OVER) (>= (stopped s pc) 2)) DOUBLE WHOLE)
+                  (!= t ANY) ANY
+                  (and (seen? site INTS) (not (seen? site FLOATS))) WHOLE
+                  (and (seen? site FLOATS) (< (stopped s pc) 3)) DOUBLE
+                  (seen? site FLOATS) ANY
+                  :else NOTHING)]
+    (cond (= how NOTHING) (do (stop! b s pc) LEAVES)
+          (= how ANY) 2
+          (= how WHOLE)
+            (let [r (op2 b cop/OP-ADD (.v (need-type! b s pc k WHOLE)) (const! b by))]
+              (fits! b s pc r)
+              (push-val! s (val WHOLE (sext! b r)))
+              ON)
+          :else
+            (let [d (.v (need-type! b s pc k DOUBLE))]
+              (push-val! s (val DOUBLE (cir/op2! (.f b) cop/OP-FADD cop/T-F64 d (cir/op1! (.f b) cop/OP-SITOFP cop/T-F64 (const! b by) 0 0) 0 0)))
+              ON))))
+
+;;; A constant of the function's that is a number, or whatever it is.
+(defn constant! [(b (ptr Build)) (s (ptr Scope)) (n i64)] (-> Val)
+  (let [at (pointer-of (.b (.fun s)) (known B-CPOOL)) w (word-of at (* 16 n)) k (half-of at (+ (* 16 n) 8))]
+    (cond (= k INT) (val WHOLE (const! b (signed w 32)))
+          (= k FLOAT) (val DOUBLE (cir/const! (.f b) cop/T-F64 (p/cast u64 w) 0))
+          :else (let [(mut x) (if (= k STRING) (val TEXT (const! b w)) (any (const! b w) (const! b k) HELD))] (set! (.own x) HELD) x))))
+
+(defn check-filled! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64)] (-> bool)
+  (if (framed? s k)
+      (do (need! b s pc (compare b cir/P-NE (get-half! b (place-base b s k) (+ (place-offset s k) 8) SLOT) (const! b UNINITIALIZED))) true)
+      (let [x (look! b s k)]
+        (cond (= (.type x) ANY) (do (need! b s pc (compare b cir/P-NE (.k x) (const! b UNINITIALIZED))) true)
+              (= (.type x) EMPTY) false
+              :else true))))
+
+(const ENOUGH 8)
+(defn branch! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (when-true bool) (to i64) (next i64)] (-> i64)
+  (let [f (.f b) site (seen s pc) yes (.yes site) no (.no site) c (truth-of! b s (place-of-stack s 0))]
+    (if (= (+ yes no) 0)
+        (do (stop! b s pc) LEAVES)
+        (let [x (pop-val! b s)
+              stays (and (= yes 0) (and (>= no ENOUGH) (= (stopped s to) 0)))
+              jumps (and (= no 0) (and (>= yes ENOUGH) (= (stopped s next) 0)))
+              jump (if stays (cold! b) (block! b)) stay (if jumps (cold! b) (block! b))]
+          (settle! b s)
+          (if when-true (if! b c jump stay) (if! b c stay jump))
+          (when (not (or stays jumps))
+            (cir/branch-profile! f (cast u32 (- (len (.values f)) 1)) (p/cast u64 (site-at (.fun s) pc))
+                                 (p/cast u64 (if when-true yes no)) (p/cast u64 (if when-true no yes)) 0 0))
+          (at! b jump)
+          (let [was (snapshot s) h (.height s)]
+            (let-go! b s x)
+            (if stays (stop! b s to) (go-to! b s pc to))
+            (restore! s was h)
+            (free-memory (p/cast (ptr u8) was)))
+          (at! b stay)
+          (let-go! b s x)
+          (if jumps (do (stop! b s next) LEAVES) ON)))))
+
+(defn instruction! [(b (ptr Build)) (s (ptr Scope)) (pc i64)] (-> i64)
+  (let [fun (.fun s) code (.code fun) x (plain code pc) o (.op x) n (.n x) next (next-of b pc) A (.args s) f (.f b)]
+    (cond
+      (= o op/PUSH-I32) (do (push-val! s (val WHOLE (const! b n))) ON)
+      (= o op/PUSH-CONST) (do (push-val! s (constant! b s n)) ON)
+      (= o op/UNDEFINED) (do (push-val! s (val NONE (cir/none))) ON)
+      (= o op/NULL) (do (push-val! s (val NIL (cir/none))) ON)
+      (or (= o op/PUSH-FALSE) (= o op/PUSH-TRUE)) (do (push-val! s (val TRUTH (const! b (if (= o op/PUSH-TRUE) 1 0)))) ON)
+      (= o op/PUSH-THIS)
+        (if (and (not (= (type-seen (.got (seen s pc))) THING)) (= (.got (seen s pc)) 0))
+            (do (stop! b s pc) LEAVES)
+            (if (= (type-seen (.got (seen s pc))) THING)
+                (do (push-val! s (expect! b s pc pc (read-val! b (.st b) (known ST-THIS) STATE HELD))) ON)
+                (by-first! b s pc)))
+      (= o op/DROP) (do (let-go! b s (pop-val! b s)) ON)
+      (= o op/NIP) (do (let-go! b s (top! b s 1)) (move-over! b s 2 [0]) ON)
+      (= o op/NIP1) (do (let-go! b s (top! b s 2)) (move-over! b s 3 [0 1]) ON)
+      (= o op/DUP) (do (move! b s 1 [0 0]) ON)
+      (= o op/DUP1) (do (move! b s 2 [0 1 1]) ON)
+      (= o op/DUP2) (do (move! b s 2 [0 1 0 1]) ON)
+      (= o op/DUP3) (do (move! b s 3 [0 1 2 0 1 2]) ON)
+      (= o op/INSERT2) (do (move! b s 2 [0 1 0]) ON)
+      (= o op/INSERT3) (do (move! b s 3 [0 1 2 0]) ON)
+      (= o op/INSERT4) (do (move! b s 4 [0 1 2 3 0]) ON)
+      (= o op/PERM3) (do (move! b s 3 [0 2 1]) ON)
+      (= o op/PERM4) (do (move! b s 4 [0 2 3 1]) ON)
+      (= o op/PERM5) (do (move! b s 5 [0 2 3 4 1]) ON)
+      (= o op/SWAP) (do (move! b s 2 [1 0]) ON)
+      (= o op/SWAP2) (do (move! b s 4 [2 3 0 1]) ON)
+      (= o op/ROT3L) (do (move! b s 3 [2 0 1]) ON)
+      (= o op/ROT3R) (do (move! b s 3 [1 2 0]) ON)
+      (= o op/ROT4L) (do (move! b s 4 [3 0 1 2]) ON)
+      (= o op/ROT5L) (do (move! b s 5 [4 0 1 2 3]) ON)
+
+      (= o op/GET-LOC) (do (push-variable! b s pc (+ A n)) ON)
+      (= o op/GET-ARG) (do (push-variable! b s pc n) ON)
+      (= o op/GET-LOC0-LOC1) (do (push-variable! b s pc A) (push-variable! b s pc (+ A 1)) ON)
+      (or (= o op/PUT-LOC) (= o op/PUT-ARG)) (do (assign! b s (if (= o op/PUT-LOC) (+ A n) n) (pop-val! b s)) ON)
+      (or (= o op/SET-LOC) (= o op/SET-ARG))
+        (let [k (if (= o op/SET-LOC) (+ A n) n)]
+          (move! b s 1 [0 0])
+          (assign! b s k (pop-val! b s))
+          ON)
+      (= o op/SET-LOC-UNINITIALIZED) (do (assign! b s (+ A n) (val EMPTY (cir/none))) ON)
+      (= o op/GET-LOC-CHECK) (if (check-filled! b s pc (+ A n)) (do (push-variable! b s pc (+ A n)) ON) (do (leave! b INTERPRET pc (.height s)) LEAVES))
+      (= o op/PUT-LOC-CHECK) (if (check-filled! b s pc (+ A n)) (do (assign! b s (+ A n) (pop-val! b s)) ON) (do (leave! b INTERPRET pc (.height s)) LEAVES))
+      (or (= o op/GET-VAR-REF) (= o op/GET-VAR-REF-CHECK))
+        (let [at (get! b (get! b (.refs b) (* 8 n) FIXED) (known REF-VALUE) WHERE) v (read-val! b at 0 SLOT FRESH)]
+          (when (= o op/GET-VAR-REF-CHECK) (need! b s pc (compare b cir/P-NE (.k v) (const! b UNINITIALIZED))))
+          (push-val! s (expect! b s pc pc v))
+          ON)
+      (or (= o op/PUT-VAR-REF) (or (= o op/SET-VAR-REF) (= o op/PUT-VAR-REF-CHECK)))
+        (let [at (get! b (get! b (.refs b) (* 8 n) FIXED) (known REF-VALUE) WHERE)]
+          (when (= o op/PUT-VAR-REF-CHECK) (need! b s pc (compare b cir/P-NE (get-half! b at 8 SLOT) (const! b UNINITIALIZED))))
+          (when (= o op/SET-VAR-REF) (move! b s 1 [0 0]))
+          (store-val! b s at SLOT)
+          ON)
+
+      (= o op/GET-FIELD) (get-field! b s pc false)
+      (= o op/GET-FIELD2) (get-field! b s pc true)
+      (= o op/PUT-FIELD) (put-field! b s pc)
+      (= o op/GET-ARRAY-EL) (get-element! b s pc false)
+      (= o op/GET-ARRAY-EL2) (get-element! b s pc true)
+      (= o op/PUT-ARRAY-EL) (put-element! b s pc)
+      (or (= o op/CALL) (or (= o op/CALL-METHOD) (= o op/CALL-CONSTRUCTOR)))
+        (if (= (.got (seen s pc)) 0) (do (stop! b s pc) LEAVES) (do (looked-up! b s) (call-of! b s pc o n)))
+
+      (or (= o op/IF-TRUE) (= o op/IF-FALSE)) (branch! b s pc (= o op/IF-TRUE) (target-of code pc) next)
+      (= o op/GOTO) (do (go-to! b s pc (target-of code pc)) LEAVES)
+      (= o op/CATCH) (do (push-val! s (val PLACE (const! b (target-of code pc)))) ON)
+      (= o op/RETURN) (do (return! b s (pop-val! b s)) LEAVES)
+      (= o op/RETURN-UNDEF) (do (return! b s (val NONE (cir/none))) LEAVES)
+      (= o op/NOP) ON
+
+      (or (or (= o op/ADD) (or (= o op/SUB) (= o op/MUL))) (or (= o op/DIV) (or (= o op/MOD) (or (= o op/POW) (is-compare? o))))) (arithmetic! b s o pc)
+      (and (>= o op/SHL) (<= o op/OR)) (bitwise! b s o pc)
+      (or (or (= o op/INC) (= o op/DEC)) (or (= o op/POST-INC) (= o op/POST-DEC)))
+        (let [how (step! b s pc (place-of-stack s 0) (if (or (= o op/INC) (= o op/POST-INC)) 1 -1))]
+          (cond (= how 2) (by-first! b s pc)
+                (= how LEAVES) LEAVES
+                (or (= o op/POST-INC) (= o op/POST-DEC)) ON
+                :else (do (move-over! b s 2 [0]) ON)))
+      (or (= o op/INC-LOC) (= o op/DEC-LOC))
+        (let [how (if (framed? s (+ A n)) 2 (step! b s pc (+ A n) (if (= o op/INC-LOC) 1 -1)))]
+          (cond (= how 2) (variable-by-first! b s pc (+ A n))
+                (= how LEAVES) LEAVES
+                :else (do (assign! b s (+ A n) (pop-val! b s)) ON)))
+      (= o op/ADD-LOC)
+        (let [k (+ A n) site (seen s pc) x (if (framed? s k) (val ANY (cir/none)) (look! b s k)) y (top! b s 0)]
+          (if (and (not (framed? s k)) (and (and (number-type? (.type x)) (number-type? (.type y))) (< (stopped s pc) 2)))
+              (let [whole (and (= (.type x) WHOLE) (and (= (.type y) WHOLE) (not (seen? site OVER))))]
+                (if whole
+                    (let [r (op2 b cop/OP-ADD (.v x) (.v y))]
+                      (fits! b s pc r)
+                      (pop-val! b s)
+                      (assign! b s k (val WHOLE (sext! b r))))
+                    (let [r (cir/op2! f cop/OP-FADD cop/T-F64 (.v (as-type! b x DOUBLE (cir/none))) (.v (as-type! b y DOUBLE (cir/none))) 0 0)]
+                      (pop-val! b s)
+                      (assign! b s k (val DOUBLE r))))
+                ON)
+              (variable-by-first! b s pc k)))
+      (= o op/NEG)
+        (let [k (place-of-stack s 0) x (look! b s k)]
+          (cond (= (.type x) DOUBLE) (do (pop-val! b s) (push-val! s (val DOUBLE (cir/op1! f cop/OP-FNEG cop/T-F64 (.v x) 0 0))) ON)
+                (and (= (.type x) WHOLE) (= (stopped s pc) 0))
+                  (let [r (op2 b cop/OP-SUB (const! b 0) (.v x))]
+                    (need! b s pc (compare b cir/P-NE (.v x) (const! b 0)))
+                    (fits! b s pc r)
+                    (pop-val! b s)
+                    (push-val! s (val WHOLE (sext! b r)))
+                    ON)
+                (= (.type x) WHOLE)
+                  (do (pop-val! b s)
+                      (push-val! s (val DOUBLE (cir/op1! f cop/OP-FNEG cop/T-F64 (cir/op1! f cop/OP-SITOFP cop/T-F64 (.v x) 0 0) 0 0)))
+                      ON)
+                :else (by-first! b s pc)))
+      (and (= o op/PLUS) (number-type? (.type (top! b s 0)))) ON
+      (and (= o op/NOT) (= (.type (top! b s 0)) WHOLE)) (let [x (pop-val! b s)] (push-val! s (val WHOLE (op2 b cop/OP-XOR (.v x) (const! b -1)))) ON)
+      (= o op/LNOT)
+        (let [c (truth-of! b s (place-of-stack s 0)) x (pop-val! b s)]
+          (push-val! s (val TRUTH (op2 b cop/OP-XOR c (const! b 1))))
+          (let-go! b s x)
+          ON)
+      (or (= o op/IS-UNDEFINED) (or (= o op/IS-NULL) (= o op/IS-UNDEFINED-OR-NULL)))
+        (let [x (pop-val! b s) k (kind-in b x)]
+          (push-val! s (val TRUTH (cond (= o op/IS-UNDEFINED) (compare b cir/P-EQ k (const! b UNDEFINED))
+                                        (= o op/IS-NULL) (compare b cir/P-EQ k (const! b NULL))
+                                        :else (compare b cir/P-ULE (op2 b cop/OP-SUB k (const! b NULL)) (const! b 1)))))
+          (let-go! b s x)
+          ON)
+      (= o op/GOSUB) (do (leave! b INTERPRET pc (.height s)) LEAVES)
+      ; These touch a variable that a closure has, which is in the frame.
+      (= o op/CLOSE-LOC) (by-first! b s pc)
+      (= o op/PUT-LOC-CHECK-INIT) (do (leave! b INTERPRET pc (.height s)) LEAVES)
+      :else (by-first! b s pc))))
+;;; Everything on the stack is out of the frame.
+(defn looked-up! [(b (ptr Build)) (s (ptr Scope))] (-> void)
+  (for [d (range 0 (.height s))] (do (top! b s d) (do))))
+;;; `move!` where what is not moved is gone already.
+(defn move-over! [(b (ptr Build)) (s (ptr Scope)) (takes i64) (from (slice i64))] (-> void) (move! b s takes from))
+;;; The instruction reads and writes variable `k` where the interpreter has it.
+(defn variable-by-first! [(b (ptr Build)) (s (ptr Scope)) (pc i64) (k i64)] (-> i64)
+  (when (not (framed? s k))
+    (let [x (look! b s k)]
+      ; What is lent of it is not that any more.
+      (for [i (range 0 (.height s))]
+        (let [j (+ (+ (.args s) (.vars s)) i) z (val-at s j)] (when (= (.own z) LENT) (put-val! s j (owned! b z)))))
+      (write-val! b (place-base b s k) (place-offset s k) (owned! b x) SLOT)
+      (put-val! s k (Val :type ANY :v (cir/none) :k (cir/none) :own FRAME :of -1 :shape 0))))
+  (by-first! b s pc))
+
+;;; ---- which variables are read later ----------------------------------------------------------------------------------------------------
+(defn find-live! [(s (ptr Scope))] (-> void)
+  (let [fun (.fun s) code (.code fun) all (+ (.args s) (.vars s)) now (zeros [u8] all) (mut again) true]
+    (if (.handles fun)
+        (for [n (range 0 (len (.starts s)))] (for [k (range 0 all)] (store! (index (.live s) (cell s n k)) (: 1 u8))))
+        (while again
+          (set! again false)
+          (for [m (range 0 (len (.starts s)))]
+            ; The block from its end: its instructions are only known forwards.
+            (let [n (- (- (len (.starts s)) 1) m) (mut pcs) (ArrayList::new [i64] (malloc-allocator)) (mut pc) (get (.starts s) n) (mut on) true]
+              (while on
+                (push! (mut pcs) pc)
+                (let [next (+ pc (size-of (byte-at code pc)))]
+                  (set! on (and (goes-on? (byte-at code pc)) (< (block-of s next) 0)))
+                  (set! pc next)))
+              (for [k (range 0 all)] (store! (index now k) (: 0 u8)))
+              (for [i (range 0 (len pcs))]
+                (let [at (get pcs (- (- (len pcs) 1) i)) o (byte-at code at) x (plain code at)]
+                  (when (and (= i 0) (goes-on? o)) (join-live! s now (+ at (size-of o))))
+                  (when (jumps? o) (join-live! s now (target-of code at)))
+                  (live-before! s now (.op x) (.n x))))
+              (for [k (range 0 all)]
+                (when (!= (load (index now k)) (load (index (.live s) (cell s n k))))
+                  (do (store! (index (.live s) (cell s n k)) (load (index now k))) (set! again true))))
+              (free! (mut pcs))))))
+    (free-memory now)))
+(defn join-live! [(s (ptr Scope)) (now (ptr u8)) (to i64)] (-> void)
+  (for [k (range 0 (+ (.args s) (.vars s)))]
+    (when (!= (load (index (.live s) (cell s (block-of s to) k))) (: 0 u8)) (store! (index now k) (: 1 u8)))))
+(defn live-before! [(s (ptr Scope)) (now (ptr u8)) (o i64) (n i64)] (-> void)
+  (let [A (.args s)]
+    (cond (or (= o op/PUT-LOC) (or (= o op/SET-LOC) (= o op/SET-LOC-UNINITIALIZED))) (store! (index now (+ A n)) (: 0 u8))
+          (or (= o op/PUT-ARG) (= o op/SET-ARG)) (store! (index now n) (: 0 u8))
+          (= o op/GET-ARG) (store! (index now n) (: 1 u8))
+          (= o op/GET-LOC0-LOC1) (do (store! (index now A) (: 1 u8)) (store! (index now (+ A 1)) (: 1 u8)))
+          (or (or (or (= o op/GET-LOC) (= o op/GET-LOC-CHECK)) (or (= o op/PUT-LOC-CHECK) (= o op/PUT-LOC-CHECK-INIT)))
+              (or (or (= o op/CLOSE-LOC) (or (= o op/USING-DISPOSE) (= o op/USING-DISPOSE-ASYNC))) (or (= o op/INC-LOC) (or (= o op/DEC-LOC) (= o op/ADD-LOC)))))
+            (store! (index now (+ A n)) (: 1 u8))
+          :else (do))))
+
+;;; ---- the function -----------------------------------------------------------------------------------------------------------------------
+(const ROOM 3000000)         ; blocks times places
+(defn scope [(fun (ptr Fn)) (start i64)] (-> Scope)
+  (let [heap (malloc-allocator)
+        (mut s) (zeroed Scope)]
+    (set! (.fun s) fun)
+    (set! (.args s) (.args fun))
+    (set! (.vars s) (.vars fun))
+    (set! (.most s) (+ (+ (+ (.args fun) (.vars fun)) (.stack fun)) 1))
+    (set! (.number s) (zeros [i32] (+ (.size fun) 1)))
+    (set! (.starts s) (ArrayList::new [i64] heap))
+    (for [pc (range 0 (+ (.size fun) 1))]
+      (if (and (< pc (.size fun)) (and (>= (height-at fun pc) 0) (or (= pc start) (jumped-to? fun pc))))
+          (do (set! (index (.number s) pc) (cast i32 (len (.starts s)))) (push! (mut (.starts s)) pc))
+          (set! (index (.number s) pc) (: -1 i32))))
+    (let [cells (* (len (.starts s)) (.most s))]
+      (set! (.live s) (zeros [u8] cells))
+      (set! (.back s) (zeros [u8] cells))
+      (set! (.found s) (zeros [u8] cells))
+      (set! (.types s) (zeros [u8] cells)))
+    (set! (.reached s) (zeros [u8] (len (.starts s))))
+    (set! (.reaches s) (zeros [u8] (len (.starts s))))
+    (set! (.sites s) (zeros [Site] (+ (.many-sites fun) 1)))
+    (for [i (range 0 (+ (.many-sites fun) 1))] (store! (index (.sites s) i) (load (index (.sites fun) i))))
+    (set! (.stops s) (zeros [i32] (+ (.size fun) 1)))
+    (for [i (range 0 (+ (.size fun) 1))] (store! (index (.stops s) i) (load (index (.stops fun) i))))
+    (set! (.blocks s) (ArrayList::new [u32] heap))
+    (set! (.firsts s) (ArrayList::new [i64] heap))
+    (set! (.ways s) (ArrayList::new [Way] heap))
+    (set! (.whole s) (ArrayList::new [u32] heap))
+    (set! (.double s) (ArrayList::new [u32] heap))
+    (set! (.kind s) (ArrayList::new [u32] heap))
+    (set! (.vals s) (ArrayList::new [Val] heap))
+    (set! (.forcing s) true)
+    s))
+(defn free-scope! [(s (ptr Scope))] (-> void)
+  (for [x [(.live s) (.back s) (.found s) (.types s) (.reached s) (.reaches s) (p/cast (ptr u8) (.sites s)) (p/cast (ptr u8) (.stops s)) (p/cast (ptr u8) (.number s))]] (free-memory x))
+  (free! (field s starts)) (free! (field s blocks)) (free! (field s firsts)) (free! (field s ways))
+  (free! (field s whole)) (free! (field s double)) (free! (field s kind)) (free! (field s vals)))
+
+;;; All of the function from `start` into `b`, whose function is begun.
+(defn pass! [(b (ptr Build)) (s (ptr Scope)) (start i64)] (-> void)
+  (let [fun (.fun s) blocks (len (.starts s)) cells (* blocks (.most s)) h (height-at fun start)]
+    (for [x [(field s blocks) (field s whole) (field s double) (field s kind)]] (clear! x))
+    (clear! (field s firsts))
+    (clear! (field s vals))
+    (for [_ (range 0 blocks)] (do (push! (field s blocks) (cir/none)) (push! (field s firsts) -1)))
+    (for [_ (range 0 (.most s))]
+      (push! (field s whole) (cir/none))
+      (push! (field s double) (cir/none))
+      (push! (field s kind) (cir/none))
+      (push! (field s vals) (val NOTHING (cir/none))))
+    (for [i (range 0 cells)] (store! (index (.found s) i) (: 0 u8)))
+    (for [i (range 0 blocks)] (store! (index (.reaches s) i) (: 0 u8)))
+    (set! (.stamp s) 1)
+    (set! (.exit-pc s) -1)
+    (set! (.height s) h)
+    ; What is there on the way in is in the frame.
+    (for [k (range 0 (+ (+ (.args s) (.vars s)) h))]
+      (cond (or (framed? s k) (stack-place? s k)) (put-val! s k (Val :type ANY :v (cir/none) :k (cir/none) :own FRAME :of -1 :shape 0))
+            (and (= start 0) (>= k (.args s))) (put-val! s k (val NONE (cir/none)))
+            :else (put-val! s k (read-val! b (place-base b s k) (place-offset s k) SLOT (if (fixed? s k) HELD OWNED)))))
+    (push! (field s ways) (Way :block (away! b) :vals (snapshot s) :next -1))
+    (set! (field s firsts) (block-of s start) (- (len (.ways s)) 1))
+    (for [n (range 0 blocks)]
+      (when (begin! b s n)
+        (let [(mut pc) (get (.starts s) n) (mut on) true]
+          (while on
+            (when (!= (.height s) (height-at fun pc)) (panic "better code lost count of the stack at {}: {} for {}" pc (.height s) (height-at fun pc)))
+            (let [next (next-of b pc)]
+              (cond (= (instruction! b s pc) LEAVES) (set! on false)
+                    (>= (block-of s next) 0) (do (go-to! b s pc next) (set! on false))
+                    :else (set! pc next)))))))
+    (for [w (.ways s)] (free-memory (p/cast (ptr u8) (.vals w))))
+    (clear! (field s ways))))
+;;; Better code of the function from `start` on; false if there is none. `begin` starts it over.
+(defn build! [(b (ptr Build)) (start i64) (begin (fnptr (cc/NativeCc::C) [(ptr Build)] void))] (-> bool)
+  (let [(mut sc) (scope (.fn b) start) s (p/cast (ptr Scope) (mut sc)) (mut passes) 0 (mut done) false]
+    (set! (.better b) (p/cast u64 s))
+    (set! (.leaving b) (fnptr-of go-out!))
+    (when (< (* (len (.starts s)) (.most s)) ROOM)
+      (find-live! s)
+      (while (and (not done) (< passes PASSES))
+        (begin b)
+        (pass! b s start)
+        (set! passes (+ passes 1))
+        (set! done (same! s))
+        ; What is guessed of loops may go back and forth.
+        (when (= passes FORCED-PASSES) (set! (.forcing s) false))))
+    (free-scope! s)
+    done))
+(const PASSES 16)
+(const FORCED-PASSES 8)
+;;; Whether the pass went by what it found; the next goes by that.
+(defn same! [(s (ptr Scope))] (-> bool)
+  (let [blocks (len (.starts s)) (mut same) true]
+    (for [i (range 0 (* blocks (.most s)))]
+      (when (!= (load (index (.back s) i)) (load (index (.found s) i))) (do (set! same false) (store! (index (.back s) i) (load (index (.found s) i))))))
+    (for [i (range 0 blocks)]
+      (when (!= (load (index (.reached s) i)) (load (index (.reaches s) i))) (do (set! same false) (store! (index (.reached s) i) (load (index (.reaches s) i))))))
+    same))

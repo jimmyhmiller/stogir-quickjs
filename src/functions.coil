@@ -24,10 +24,10 @@
 (const OTHER 3)
 (defstruct Site
   [(seen (array u8 8)) (yes i64) (no i64)
+   (got i64)                 ; the kinds of what it gave: bit 9 + the kind of each
    (shapes (array u64 KINDS)) (places (array i64 KINDS)) (holders (array u64 KINDS)) (holder-shapes (array u64 KINDS))
    (callee u64)              ; the bytecode called, or 0
-   (many i64)                ; there was more than there is room for
-   (left i64)])              ; how often better code could not go on here
+   (many i64)])              ; there was more than there is room for
 
 ;;; Something of QuickJS's that is counted once for the function, as long as that is there.
 (defstruct Pin [(what u64) (kind i64)])
@@ -40,7 +40,12 @@
    (heights (ptr i32))       ; how much is on the stack before each instruction, or -1
    (begins (ptr u8))         ; bit 0: a jump comes here; bit 1: from further on
    (captured (ptr u8))       ; of each argument, then each variable: a closure may have it
-   (sites (ptr Site))
+   (catches (ptr i32))       ; the instruction whose handler is in force there, or -1
+   (numbers (ptr i32))       ; which of the sites is the instruction's
+   (sites (ptr Site)) (many-sites i64)
+   (stops (ptr i32))         ; how often better code could not go on at each
+   (written (ptr u8))        ; whether each argument is written to
+   (handles bool)            ; it has handlers of its own, or parts that are gone to as to a function
    (pins (ArrayList Pin))])
 
 (defn zeros [T] [(n i64)] (-> (ptr T))
@@ -48,25 +53,39 @@
     (when (= (p/cast i64 at) 0) (panic "there is no memory for a function's description"))
     (p/cast (ptr T) at)))
 
-(defn site-at [(f (ptr Fn)) (pc i64)] (-> (ptr Site)) (index (.sites f) pc))
+(defn site-at [(f (ptr Fn)) (pc i64)] (-> (ptr Site)) (index (.sites f) (cast i64 (load (index (.numbers f) pc)))))
 (defn height-at [(f (ptr Fn)) (pc i64)] (-> i64) (cast i64 (load (index (.heights f) pc))))
 (defn jumped-to? [(f (ptr Fn)) (pc i64)] (-> bool) (!= (load (index (.begins f) pc)) (: 0 u8)))
 (defn loop? [(f (ptr Fn)) (pc i64)] (-> bool) (!= (& (cast i64 (load (index (.begins f) pc))) 2) 0))
 (defn captured? [(f (ptr Fn)) (k i64)] (-> bool) (!= (load (index (.captured f) k)) (: 0 u8)))
 
-(defn come! [(f (ptr Fn)) (waiting (mut (ArrayList i64))) (from i64) (to i64) (height i64)] (-> void)
+(defn come! [(f (ptr Fn)) (waiting (mut (ArrayList i64))) (from i64) (to i64) (height i64) (catching i64)] (-> void)
   (let [mark (if (<= to from) 3 1)]
     (set! (index (.begins f) to) (cast u8 (| (cast i64 (load (index (.begins f) to))) mark)))
     (when (= (height-at f to) -1)
       (do (set! (index (.heights f) to) (cast i32 height))
+          (set! (index (.catches f) to) (cast i32 catching))
           (push! (mut waiting) to)))))
+
+;;; The handler in force after the instruction at `pc`, of which `height` is what it leaves on the
+;;; stack; what is under a handler's place goes only by these (compute_stack_size of quickjs.c).
+(defn still-caught [(f (ptr Fn)) (o i64) (pc i64) (at i64) (height i64)] (-> i64)
+  (cond (or (= o op/CATCH) (or (= o op/FOR-OF-START) (= o op/FOR-AWAIT-OF-START))) pc
+        (< at 0) at
+        (= o op/NIP-CATCH) (cast i64 (load (index (.catches f) at)))
+        (or (= o op/DROP) (or (= o op/NIP) (or (= o op/NIP1) (= o op/ITERATOR-CLOSE))))
+          (if (= (+ height (cond (= o op/DROP) 0 (= o op/ITERATOR-CLOSE) 2 :else -1)) (caught-from f at))
+              (cast i64 (load (index (.catches f) at)))
+              at)
+        :else at))
+(defn caught-from [(f (ptr Fn)) (at i64)] (-> i64) (+ (height-at f at) (if (= (byte-at (.code f) at) op/CATCH) 0 1)))
 
 ;;; None if it does something that is not looked into.
 (defn describe [(b u64)] (-> (ptr Fn))
   (let [f (zeros [Fn] 1)
         code (p/cast (ptr u8) (pointer-of b (known B-CODE)))
         size (half-of b (known B-SIZE))
-        (mut plain) true
+        (mut simple) true
         (mut waiting) (ArrayList::new [i64] (malloc-allocator))]
     (set! (.b f) b)
     (set! (.code f) code)
@@ -77,7 +96,11 @@
     (set! (.pins f) (ArrayList::new [Pin] (malloc-allocator)))
     (set! (.heights f) (zeros [i32] (+ size 1)))
     (set! (.begins f) (zeros [u8] (+ size 1)))
-    (set! (.sites f) (zeros [Site] size))
+    (set! (.catches f) (zeros [i32] (+ size 1)))
+    (set! (.numbers f) (zeros [i32] (+ size 1)))
+    (set! (.stops f) (zeros [i32] (+ size 1)))
+    (set! (.written f) (zeros [u8] (.args f)))
+    (set! (index (.catches f) 0) (: -1 i32))
     (let [all (+ (.args f) (.vars f)) asks (.captured (get tables))]
       (set! (.captured f) (zeros [u8] all))
       (for [k (range 0 all)] (set! (index (.captured f) k) (cast u8 (& (asks b k) 1)))))
@@ -90,25 +113,37 @@
         (while on
           (let [o (byte-at code pc)
                 height (height-at f pc)
-                after (+ height (grows code pc))
+                catching (cast i64 (load (index (.catches f) pc)))
+                after (if (= o op/NIP-CATCH) (if (< catching 0) height (+ (caught-from f catching) 1)) (+ height (grows code pc)))
+                still (still-caught f o pc catching after)
+                x (plain code pc)
                 next (+ pc (size-of o))]
-            (when (strange? o) (do (set! plain false)))
-            (cond (= o op/GOSUB) (come! f (mut waiting) pc (target-of code pc) (+ height 1))
+            (when (or (strange? o) (and (= o op/NIP-CATCH) (< catching 0))) (set! simple false))
+            ; Arguments that `arguments` stands for are anyone's.
+            (when (and (= (.op x) op/SPECIAL-OBJECT) (= (.n x) 1)) (for [k (range 0 (.args f))] (set! (index (.captured f) k) (: 1 u8))))
+            (when (or (= (.op x) op/PUT-ARG) (= (.op x) op/SET-ARG)) (set! (index (.written f) (.n x)) (: 1 u8)))
+            (when (or (= o op/CATCH) (= o op/GOSUB)) (set! (.handles f) true))
+            (when (= (load (index (.numbers f) pc)) (: 0 i32))
+              (set! (.many-sites f) (+ (.many-sites f) 1))
+              (set! (index (.numbers f) pc) (cast i32 (.many-sites f))))
+            (cond (= o op/GOSUB) (come! f (mut waiting) pc (target-of code pc) (+ height 1) catching)
                   ; Its handler finds what was thrown there instead.
-                  (= o op/CATCH) (come! f (mut waiting) pc (target-of code pc) after)
-                  (jumps? o) (come! f (mut waiting) pc (target-of code pc) after)
+                  (= o op/CATCH) (come! f (mut waiting) pc (target-of code pc) after catching)
+                  (jumps? o) (come! f (mut waiting) pc (target-of code pc) after catching)
                   :else (do))
-            (if (or (not plain) (not (goes-on? o)))
+            (if (or (not simple) (not (goes-on? o)))
                 (set! on false)
                 (do (set! on (= (height-at f next) -1))
-                    (set! (index (.heights f) next) (cast i32 after))
+                    (when on (do (set! (index (.heights f) next) (cast i32 after)) (set! (index (.catches f) next) (cast i32 still))))
                     (set! pc next)))))))
     (free! (mut waiting))
-    (if plain f (do (free-description! f) (p/cast (ptr Fn) 0)))))
+    (set! (.sites f) (zeros [Site] (+ (.many-sites f) 1)))
+    (if simple f (do (free-description! f) (p/cast (ptr Fn) 0)))))
 (defn free-description! [(f (ptr Fn))] (-> void)
-  (free-memory (p/cast (ptr u8) (.heights f)))
   (free-memory (.begins f))
   (free-memory (.captured f))
+  (for [x [(.heights f) (.catches f) (.numbers f) (.stops f)]] (free-memory (p/cast (ptr u8) x)))
+  (free-memory (.written f))
   (free-memory (p/cast (ptr u8) (.sites f)))
   (free! (field f pins))
   (free-memory (p/cast (ptr u8) f)))
