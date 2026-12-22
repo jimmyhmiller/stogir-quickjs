@@ -65,6 +65,17 @@
 ;;; From the first of these on instructions are described so many places further on.
 (const TEMPORARY 48)
 (const TEMPORARIES 49)
+(const SHAPE-HASHED 50)
+(const O-ODD 51)
+(const ODD-BIT 52)
+(const B-REALM 53)
+(const SF-PREV 54)
+(const SF-FUNC 55)
+(const SF-STRICT 56)
+(const SF-SIZE 57)
+(const RT-FRAME 58)
+(const COPY-ARGS 59)
+(const SHAPE-SIZE 60)
 (defn known :inline (Always) [(k i64)] (-> i64) (load (index (.layout (get tables)) k)))
 
 ;;; In the order of js_jit_functions.
@@ -106,9 +117,13 @@
 (const F-GLOBAL 35)
 (const F-POW 36)
 (const F-FMOD 37)
-(const FUNCTIONS 38)
+(const F-INVOKE 38)
+(const F-INVOKE-NEW 39)
+(const F-TRUTH 40)
+(const F-RESUME 41)
+(const FUNCTIONS 42)
 (defn function-name [(k i64)] (-> String)
-  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod"] (slice String))] (get names k)))
+  (let [names (: ["qjs-call" "qjs-call-method" "qjs-construct" "qjs-array-from" "qjs-get-field" "qjs-get-field2" "qjs-put-field" "qjs-define-field" "qjs-get-el" "qjs-get-el2" "qjs-put-el" "qjs-get-var" "qjs-put-var" "qjs-closure" "qjs-object" "qjs-atom-value" "qjs-empty-string" "qjs-push-this" "qjs-special-object" "qjs-rest" "qjs-typeof" "qjs-to-bool" "qjs-get-super" "qjs-add-loc" "qjs-inc-loc" "qjs-binary" "qjs-add" "qjs-logic" "qjs-unary" "qjs-compare" "qjs-iterate" "qjs-close-loc" "qjs-poll" "qjs-free-value" "qjs-free-shape" "qjs-global" "qjs-pow" "qjs-fmod" "qjs-invoke" "qjs-invoke-new" "qjs-truth" "qjs-resume"] (slice String))] (get names k)))
 (defn function-at [(k i64)] (-> u64) (load (index (.functions (get tables)) k)))
 
 ;;; The kinds of values. One that is counted has a kind below 0.
@@ -205,6 +220,9 @@
       :else (Plain :op o :n 0))))
 
 ;;; ---- objects ------------------------------------------------------------------------------------
+;;; Whether a shape is one that objects share: it stays as it is while more than one has it. Any other
+;;; is changed in place, and is its object's alone.
+(defn shared? [(s u64)] (-> bool) (!= (& (half-of s (known SHAPE-HASHED)) 1) 0))
 ;;; Where shape `s` has property `atom`: its number, or -1; and its flags.
 (const FLAG-WRITABLE 2)
 (const FLAG-LENGTH 8)

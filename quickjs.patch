@@ -16,10 +16,10 @@ index 1ae07cb..ee6f7ba 100644
          message(FATAL_ERROR "QJS_FREERTOS: add FreeRTOS before QuickJS")
 diff --git a/quickjs-jit.h b/quickjs-jit.h
 new file mode 100644
-index 0000000..c93457f
+index 0000000..3b60b2b
 --- /dev/null
 +++ b/quickjs-jit.h
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,488 @@
 +/*
 + * What a compiler outside of quickjs.c needs of it (QJS_JIT). Included at the
 + * end of quickjs.c, as nearly all of it is private to that file.
@@ -390,6 +390,47 @@ index 0000000..c93457f
 +static void js_jit_free_shape(JSRuntime *rt, JSShape *sh) { js_free_shape(rt, sh); }
 +static double js_jit_pow(double a, double b) { return js_math_pow(a, b); }
 +
++/* A call with what is under 'sp' as the caller keeps it: the values stay the caller's, and the result
++   is put where the first of them was. The callee may write to its arguments, so unless it is known
++   not to it gets a copy (JS_CALL_FLAG_COPY_ARGV). */
++static int js_jit_invoke(JSJitState *st, JSValue *sp, int argc, int method, int flags)
++{
++    JSValue *argv = sp - argc, ret;
++    ret = JS_CallInternal(st->ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED, JS_UNDEFINED, argc, vc(argv), flags);
++    argv[-1 - method] = ret;
++    return JS_IsException(ret) ? -1 : 0;
++}
++
++static int js_jit_invoke_new(JSJitState *st, JSValue *sp, int argc, int flags)
++{
++    JSValue *argv = sp - argc, ret;
++    ret = JS_CallConstructorInternal(st->ctx, argv[-2], argv[-1], argc, vc(argv), flags);
++    argv[-2] = ret;
++    return JS_IsException(ret) ? -1 : 0;
++}
++
++static int js_jit_truth(JSContext *ctx, void *p, int64_t tag) { return JS_ToBool(ctx, JS_MKPTR(tag, p)); }
++
++/* Goes on in the interpreter in a function whose frame is only in 'buf': its arguments, variables and
++   what is on its stack, all of which are used up. It is at 'pc' with 'height' on the stack, or if
++   'thrown' in the middle of throwing. The result goes to 'to'. */
++static int js_jit_resume(JSContext *ctx, JSValue *buf, JSObject *func, JSValue this_val, uint8_t *pc,
++                         int height, int thrown, JSValue *to)
++{
++    JSFunctionBytecode *b = func->u.func.function_bytecode;
++    JSAsyncFunctionState s = { .this_val = this_val, .argc = b->arg_count, .throw_flag = thrown };
++    JSStackFrame *sf = &s.frame;
++    sf->cur_func = JS_MKPTR(JS_TAG_OBJECT, func);
++    sf->arg_buf = buf;
++    sf->var_buf = buf + b->arg_count;
++    sf->cur_sp = sf->var_buf + b->var_count + height;
++    sf->cur_pc = pc;
++    sf->arg_count = b->arg_count;
++    sf->is_strict_mode = b->is_strict_mode;
++    *to = JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, &s), this_val, JS_UNDEFINED, b->arg_count, vc(buf), JS_CALL_FLAG_GENERATOR);
++    return JS_IsException(*to) ? -1 : 0;
++}
++
 +/* In the order of the names in src/quickjs.coil. */
 +static void *const js_jit_functions[] = {
 +    js_jit_call, js_jit_call_method, js_jit_construct, js_jit_array_from,
@@ -401,10 +442,11 @@ index 0000000..c93457f
 +    js_jit_binary, js_jit_add, js_jit_logic, js_jit_unary, js_jit_compare,
 +    js_jit_iterate, js_jit_close_loc, js_jit_poll, js_jit_free_value,
 +    js_jit_free_shape, js_jit_global, js_jit_pow, fmod,
++    js_jit_invoke, js_jit_invoke_new, js_jit_truth, js_jit_resume,
 +};
 +
 +#define AT(type, field) offsetof(type, field)
-+static const int64_t js_jit_layout[] = {
++static int64_t js_jit_layout[] = {
 +    AT(JSJitState, ctx), AT(JSJitState, sf), AT(JSJitState, b), AT(JSJitState, sp), AT(JSJitState, pc),
 +    AT(JSJitState, arg_buf), AT(JSJitState, var_buf), AT(JSJitState, stack_buf), AT(JSJitState, var_refs),
 +    AT(JSJitState, func), AT(JSJitState, argv), AT(JSJitState, argc), AT(JSJitState, this_obj),
@@ -424,6 +466,11 @@ index 0000000..c93457f
 +    (int64_t)AT(JSMallocBlockHeader, ref_count) - (int64_t)AT(JSMallocBlockHeader, user_data),
 +    JS_CLASS_ARRAY, JS_CLASS_BYTECODE_FUNCTION, JS_ATOM_length,
 +    sizeof(JSOpCode), offsetof(JSOpCode, size), OP_TEMP_START, OP_TEMP_END - OP_TEMP_START,
++    AT(JSShape, hash) - 4, /* is_hashed is bit 0 of this */
++    0, 0, /* where in an object it says that it is as undefined (is_HTMLDDA), and which bit: js_jit_start */
++    AT(JSFunctionBytecode, realm), AT(JSStackFrame, prev_frame), AT(JSStackFrame, cur_func),
++    AT(JSStackFrame, is_strict_mode), sizeof(JSStackFrame), AT(JSRuntime, current_stack_frame),
++    JS_CALL_FLAG_COPY_ARGV, AT(JSShape, prop_size),
 +};
 +#undef AT
 +
@@ -434,6 +481,14 @@ index 0000000..c93457f
 +{
 +    JSJitTables t = { js_jit_functions, js_jit_layout, opcode_info, js_jit_captured };
 +    const char *uses = getenv("QJS_JIT_USES");
++    JSObject o;
++    size_t i;
++    memset(&o, 0, sizeof(o));
++    o.is_HTMLDDA = 1;
++    for (i = 0; !((uint8_t *)&o)[i]; i++)
++        continue;
++    js_jit_layout[51] = i;
++    js_jit_layout[52] = ((uint8_t *)&o)[i];
 +    if (getenv("QJS_NO_JIT"))
 +        return;
 +    rt->jit = stogir_js_start(rt, &t);

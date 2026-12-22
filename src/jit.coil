@@ -42,15 +42,15 @@
 ;;; of what it inherits from at once.
 (defn note-property! [(f (ptr Fn)) (s (ptr Site)) (o u64) (atom i64) (inherited bool)] (-> void)
   (let [shape (pointer-of o (known O-SHAPE))]
-    (when (not (known-shape? s shape))
+    (if (not (shared? shape)) (set! (.many s) 1) (when (not (known-shape? s shape))
       (let [at (place-of shape atom)]
         (if (>= at 0)
             (if (= (& (flags-of shape at) FLAG-KIND) 0) (note-shape! f s shape at 0) (set! (.many s) 1))
             (let [holder (pointer-of shape (known SHAPE-PROTO))
-                  has (if (= holder 0) -1 (place-of (pointer-of holder (known O-SHAPE)) atom))]
+                  has (if (or (= holder 0) (not (shared? (pointer-of holder (known O-SHAPE))))) -1 (place-of (pointer-of holder (known O-SHAPE)) atom))]
               (if (and inherited (and (>= has 0) (= (& (flags-of (pointer-of holder (known O-SHAPE)) has) FLAG-KIND) 0)))
                   (note-shape! f s shape has holder)
-                  (set! (.many s) 1))))))))
+                  (set! (.many s) 1)))))))))
 (defn object-at [(sp u64) (down i64)] (-> u64)
   (if (= (half-of sp (- 8 (* 16 (+ down 1)))) OBJECT) (pointer-of sp (- 0 (* 16 (+ down 1)))) (: 0 u64)))
 
@@ -64,7 +64,7 @@
         (store! (index (field s seen) OTHER) (: 1 u8))
         ; Only what is there and may be written: the length of an array does more.
         (let [shape (pointer-of o (known O-SHAPE)) at (place-of shape atom)]
-          (when (and (>= at 0) (= (& (flags-of shape at) (| FLAG-KIND (| FLAG-WRITABLE FLAG-LENGTH))) FLAG-WRITABLE))
+          (when (and (and (>= at 0) (shared? shape)) (= (& (flags-of shape at) (| FLAG-KIND (| FLAG-WRITABLE FLAG-LENGTH))) FLAG-WRITABLE))
             (note-shape! f s shape at 0))))
     (cast i64 (go st sp atom))))
 
