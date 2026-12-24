@@ -22,6 +22,7 @@
 (import "native-backend.jit.states" :as states)
 (import "native-backend.jit.tier" :as tier)
 (import "js.quickjs" :use *)
+(import "js.layout" :use [known])
 (import "js.functions" :use *)
 (import "js.build" :use *)
 (import "js.opcodes" :as op)
@@ -1819,7 +1820,8 @@
                                         :else (compare b cir/P-ULE (op2 b cop/OP-SUB k (const! b NULL)) (const! b 1)))))
           (let-go! b s x)
           ON)
-      (= o op/GOSUB) (do (leave! b INTERPRET pc (.height s)) LEAVES)
+      ; Nor is what `finally` does gone to or back from here; but code may begin in a loop in it.
+      (or (= o op/GOSUB) (= o op/RET)) (do (leave! b INTERPRET pc (.height s)) LEAVES)
       ; These touch a variable that a closure has, which is in the frame.
       (= o op/CLOSE-LOC) (by-first! b s pc)
       (= o op/PUT-LOC-CHECK-INIT) (do (leave! b INTERPRET pc (.height s)) LEAVES)

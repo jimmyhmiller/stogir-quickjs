@@ -20,6 +20,7 @@
 (import "native-backend.jit.code" :as code)
 (import "native-backend.jit.tier" :as tier)
 (import "js.quickjs" :use *)
+(import "js.layout" :use [known])
 (import "js.functions" :use *)
 (import "js.build" :use *)
 (import "js.first" :as first)
@@ -86,7 +87,30 @@
 (defn object-at [(sp u64) (down i64)] (-> u64)
   (if (= (half-of sp (- 8 (* 16 (+ down 1)))) OBJECT) (pointer-of sp (- 0 (* 16 (+ down 1)))) (: 0 u64)))
 
+;;; Which of the shapes that site `s` has seen object `o` has, if whatever it inherits is as it was too; or -1.
+(defn way-of [(s (ptr Site)) (o u64)] (-> i64)
+  (let [shape (pointer-of o (known O-SHAPE)) (mut way) -1]
+    (for [i (range 0 KINDS)] (when (= (load (index (field s shapes) i)) shape) (set! way i)))
+    (when (>= way 0)
+      (let [c (chain-of s way)]
+        (when (!= (p/cast i64 c) 0)
+          (for [j (range 0 (.length c))]
+            (when (!= (pointer-of (load (index (field c objects) j)) (known O-SHAPE)) (load (index (field c shapes) j))) (set! way -1))))))
+    way))
+;;; Where the property is in `o`, or in what it inherits it from.
+(defn there-in [(s (ptr Site)) (o u64) (way i64)] (-> u64)
+  (let [c (chain-of s way) n (if (= (p/cast i64 c) 0) 0 (.length c)) has (if (= n 0) o (load (index (field c objects) (- n 1))))]
+    (+ (pointer-of has (known O-PROPS)) (cast u64 (* 16 (load (index (field s places) way)))))))
 (defn get-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (keep i64) (f (ptr Fn))] (-> i64)
+  (let [o (object-at sp 0) way (if (or (= o 0) (!= (.texts s) 0)) -1 (way-of s o))]
+    (if (< way 0)
+        (find-field st sp atom s keep f)
+        (let [at (there-in s o way) v (pointer-of at 0) k (word-of at 8)]
+          (when (< k 0) (store! (count-of v) (+ (load (count-of v)) (: 1 i32))))
+          (put! sp (if (= keep 1) 0 -16) v k)
+          (when (= keep 0) (let-go! (runtime-of st) o OBJECT))
+          0))))
+(defn find-field [(st u64) (sp u64) (atom i64) (s (ptr Site)) (keep i64) (f (ptr Fn))] (-> i64)
   (let [o (object-at sp 0) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at (if (= keep 1) F-GET-FIELD2 F-GET-FIELD))))]
     (cond (!= (.many s) 0) (do)
           (and (= o 0) (text? (half-of sp -8))) (note-text! st f s atom)
@@ -94,6 +118,16 @@
           :else (note-property! (runtime-of st) f s o atom))
     (cast i64 (go st sp atom))))
 (defn put-field :cc (cc/NativeCc::C) [(st u64) (sp u64) (atom i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
+  (let [o (object-at sp 1) way (if (= o 0) -1 (way-of s o))]
+    ; What it has is replaced; one that it gets is added elsewhere.
+    (if (or (< way 0) (!= (load (index (field s afters) way)) 0))
+        (find-to-put st sp atom s f)
+        (let [at (there-in s o way) v (pointer-of at 0) k (word-of at 8) rt (runtime-of st)]
+          (put! at 0 (pointer-of sp -16) (word-of sp -8))
+          (when (< k 0) (let-go! rt v k))
+          (let-go! rt o OBJECT)
+          0))))
+(defn find-to-put [(st u64) (sp u64) (atom i64) (s (ptr Site)) (f (ptr Fn))] (-> i64)
   (let [o (object-at sp 1) go (p/cast (fnptr (cc/NativeCc::C) [u64 u64 i64] i32) (p/cast (ptr i8) (function-at F-PUT-FIELD)))]
     (if (= o 0)
         (do (store! (index (field s seen) OTHER) (: 1 u8)) (cast i64 (go st sp atom)))
@@ -370,6 +404,7 @@
 (defn start :cc (cc/NativeCc::C) [(rt u64) (given (ptr Tables))] (-> (ptr Jit))
   (when (or (!= (.layouts given) LAYOUTS) (!= (.many-functions given) FUNCTIONS))
     (panic "QuickJS was built with another quickjs-jit.h than this library goes by: it tells of {} places and {} functions, not {} and {}" (.layouts given) (.many-functions given) LAYOUTS FUNCTIONS))
+  (same-layout! given)
   (set tables (load given))
   (let [j (box! (malloc-allocator) Jit (zeroed Jit))
         t (tier/tiers (p/cast u64 j) (fnptr-of compile-to!) (number-from c"QJS_JIT_BETTER" 1000) (not (set? c"QJS_JIT_WAIT")))]

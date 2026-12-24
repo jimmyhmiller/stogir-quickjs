@@ -8,6 +8,7 @@
 (import "coil.atomic" :as atomic)
 (import "native-backend.jit.tier" :as tier)
 (import "js.quickjs" :use *)
+(import "js.layout" :use [known])
 (import "js.opcodes" :as op)
 
 (extern memory :as "calloc" :cc (cc/NativeCc::C) [i64 i64] (-> (ptr u8)))
@@ -88,9 +89,8 @@
     (and (= (.op x) op/PUSH-ATOM-VALUE)
          (and (and (< next (.size f)) (not (jumped-to? f next)))
               (and (= (byte-at (.code f) next) op/GET-ARRAY-EL) (= (& (.n x) 0x80000000) 0))))))
-;;; `typeof x === "..."` and the like are one instruction too: twice which type that is, and one more if it
-;;; is not to be; -1 if it is something else.
-(const TYPEOF-IS 1000)
+;;; `typeof x === "..."` and the like are one instruction too (TYPEOF-IS): which type, as that has it, or
+;;; -1 if it is something else.
 (defn asked-type [(f (ptr Fn)) (pc i64)] (-> i64)
   (let [code (.code f) next (+ pc 1) then (+ next (size-of op/PUSH-ATOM-VALUE))]
     (if (and (and (= (byte-at code pc) op/TYPEOF) (< then (.size f)))
@@ -184,6 +184,8 @@
             (when (= (load (index (.numbers f) pc)) (: 0 i32))
               (set! (.many-sites f) (+ (.many-sites f) 1))
               (set! (index (.numbers f) pc) (cast i32 (.many-sites f))))
+            ; What `finally` does goes on after each place that it was gone to from.
+            (when (= o op/GOSUB) (set! (index (.begins f) next) (cast u8 (| (cast i64 (load (index (.begins f) next))) 1))))
             (cond (= o op/GOSUB) (come! f (mut waiting) pc (target-of code pc) (+ height 1) catching)
                   ; Its handler finds what was thrown there instead.
                   (= o op/CATCH) (come! f (mut waiting) pc (target-of code pc) left catching)

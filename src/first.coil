@@ -11,6 +11,7 @@
 (import "native.cir-ops" :as cop)
 (import "native-backend.jit.tier" :as tier)
 (import "js.quickjs" :use *)
+(import "js.layout" :use [known])
 (import "js.functions" :use *)
 (import "js.opcodes" :as op)
 (import "js.build" :use *)
@@ -414,6 +415,19 @@
       (= o op/GOTO) (do (jump! b pc (target-of code pc) h) (set! on false))
       (= o op/CATCH) (put! b s top (const! b (target-of code pc)) (const! b CATCH))
       (= o op/GOSUB) (do (put! b s top (const! b next) (const! b INT)) (jump! b pc (target-of code pc) (+ h 1)) (set! on false))
+      ; Back to after one of those: which is on the stack. Nothing else puts a number there.
+      (= o op/RET)
+        (let [to (int! b s (on-stack h 0))]
+          (when (!= (.better b) 0) (panic "better code was to go back from a finally by first code's blocks"))
+          (for [g (range 0 (.size fun))]
+            (when (gone-from? fun g)
+              (let [here (block! b) no (block! b)]
+                (if! b (compare b cir/P-EQ to (const! b (after fun g))) here no)
+                (at! b here)
+                (br! b (get (.blocks b) (after fun g)))
+                (at! b no))))
+          (leave! b INTERPRET pc h)
+          (set! on false))
       (= o op/RETURN)
         (do (copy! b (.st b) (known ST-RET) s (on-stack h 0) false) (leave! b DONE pc (- h 1)) (set! on false))
       (= o op/RETURN-UNDEF) (do (put! b (.st b) (known ST-RET) (const! b 0) (const! b UNDEFINED)) (leave! b DONE pc h) (set! on false))
@@ -481,6 +495,8 @@
                 (or (or (= o op/ADD) (= o op/PLUS))
                     (or (and (or (= o op/GET-LOC) (= o op/GET-LOC-CHECK)) (captured? f (+ (.args f) (.n x))))
                         (and (= o op/GET-ARG) (captured? f (.n x))))))))))
+;;; Whether a `finally` is gone to at `pc`.
+(defn gone-from? [(f (ptr Fn)) (pc i64)] (-> bool) (and (>= (height-at f pc) 0) (= (byte-at (.code f) pc) op/GOSUB)))
 (defn reach! [(heads (ptr u8)) (waiting (mut (ArrayList i64))) (to i64)] (-> void)
   (when (= (load (index heads to)) (: 0 u8))
     (do (set! (index heads to) (: 1 u8))
@@ -506,6 +522,7 @@
             (set! on (instruction! b pc h))
             (when (and on (gives? fun pc)) (note-kind! b fun pc (kind! b (.stack b) (on-stack (height-at fun next) 0))))
             (when (and (jumps? o) (!= o op/CATCH)) (reach! heads (mut waiting) (target-of code pc)))
+            (when (= o op/RET) (for [g (range 0 (.size fun))] (when (gone-from? fun g) (reach! heads (mut waiting) (after fun g)))))
             (when on
               (if (not (none? (get (.blocks b) next)))
                   (do (br! b (get (.blocks b) next))

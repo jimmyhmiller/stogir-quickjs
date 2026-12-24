@@ -6,6 +6,7 @@
 (import "coil.cc" :as cc)
 (import "coil.var" :use [var-static])
 (import "js.opcodes" :as op)
+(import "js.layout" :use [known])
 
 (defstruct Tables
   [(functions (ptr u64)) (layout (ptr i64)) (opcodes (ptr u8))
@@ -111,7 +112,15 @@
 (const TYPES 92)
 (const TYPE-UNDEFINED 0) (const TYPE-OBJECT 1) (const TYPE-FUNCTION 2) (const TYPE-NUMBER 3) (const TYPE-STRING 4) (const TYPE-BOOLEAN 5)
 (const LAYOUTS 98)
-(defn known :inline (Always) [(k i64)] (-> i64) (load (index (.layout (get tables)) k)))
+;;; What js.layout says is what this QuickJS says, or nothing here would be right.
+(defn same-layout! [(t (ptr Tables))] (-> void)
+  (let [(mut wrong) false]
+    (for [k (range 0 LAYOUTS)] (when (!= (load (index (.layout t) k)) (known k)) (set! wrong true)))
+    (when wrong
+      (print "src/layout.coil has to say:\n")
+      (for [k (range 0 LAYOUTS)] (print "(= k {}) {} " k (load (index (.layout t) k))))
+      (print "\n")
+      (panic "this QuickJS has its structures or atoms elsewhere than src/layout.coil says"))))
 
 ;;; In the order of js_jit_functions.
 (const F-CALL 0)
@@ -253,6 +262,8 @@
 ;;; An instruction that has its variable, constant or number in its own name, as the one that has it
 ;;; after it: which that is, and the number.
 (defstruct Plain [(op i64) (n i64)])
+;;; Whether `typeof` says that: `n` is twice which of TYPES, and one more if it is not to.
+(const TYPEOF-IS 1000)
 (defn plain [(code (ptr u8)) (pc i64)] (-> Plain)
   (let [o (byte-at code pc) at (+ pc 1)]
     (cond
@@ -278,6 +289,8 @@
       (or (= o op/IF-TRUE8) (= o op/IF-TRUE)) (Plain :op op/IF-TRUE :n 0)
       (or (= o op/GOTO8) (or (= o op/GOTO16) (= o op/GOTO))) (Plain :op op/GOTO :n 0)
       (and (>= o op/CALL0) (<= o op/CALL3)) (Plain :op op/CALL :n (- o op/CALL0))
+      (= o op/TYPEOF-IS-UNDEFINED) (Plain :op TYPEOF-IS :n (* 2 TYPE-UNDEFINED))
+      (= o op/TYPEOF-IS-FUNCTION) (Plain :op TYPEOF-IS :n (* 2 TYPE-FUNCTION))
       (= o op/GET-LENGTH) (Plain :op op/GET-FIELD :n (known ATOM-LENGTH))
       (or (= o op/INC-LOC) (or (= o op/DEC-LOC) (or (= o op/ADD-LOC) (or (= o op/SPECIAL-OBJECT) (= o op/FOR-OF-NEXT))))) (Plain :op o :n (byte-at code at))
       (= (size-of o) 3) (Plain :op o :n (u16-at code at))

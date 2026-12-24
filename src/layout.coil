@@ -1,0 +1,20 @@
+;;; js_jit_layout as it is on every machine this was built for so far: where things are in QuickJS's structures, and
+;;; a few of its numbers, in the order that js.quickjs names them. They are here to be constants in what is compiled;
+;;; `js.quickjs.same-layout!` compares them with what QuickJS says when it starts.
+(module js.layout)
+(defn known :inline (Always) [(k i64)] (-> i64)
+  (cond
+    (= k 0) 0 (= k 1) 8 (= k 2) 16 (= k 3) 24 (= k 4) 32 (= k 5) 40 (= k 6) 48 (= k 7) 56
+    (= k 8) 64 (= k 9) 72 (= k 10) 80 (= k 11) 88 (= k 12) 96 (= k 13) 112 (= k 14) 128 (= k 15) 48
+    (= k 16) 16 (= k 17) 544 (= k 18) 496 (= k 19) 24 (= k 20) 32 (= k 21) 40 (= k 22) 56 (= k 23) 58
+    (= k 24) 62 (= k 25) 80 (= k 26) 36 (= k 27) 136 (= k 28) 24 (= k 29) 18 (= k 30) 24 (= k 31) 32
+    (= k 32) 48 (= k 33) 56 (= k 34) 56 (= k 35) 64 (= k 36) 48 (= k 37) 32 (= k 38) 24 (= k 39) 56
+    (= k 40) 20 (= k 41) 16 (= k 42) -4 (= k 43) 2 (= k 44) 13 (= k 45) 51 (= k 46) 4 (= k 47) 0
+    (= k 48) 185 (= k 49) 19 (= k 50) 16 (= k 51) 17 (= k 52) 1 (= k 53) 72 (= k 54) 0 (= k 55) 8
+    (= k 56) 60 (= k 57) 80 (= k 58) 1312 (= k 59) 2 (= k 60) 28 (= k 61) 16 (= k 62) 2 (= k 63) 1
+    (= k 64) 257 (= k 65) 241 (= k 66) 72 (= k 67) 56 (= k 68) 24 (= k 69) 32 (= k 70) 1280 (= k 71) 1616
+    (= k 72) 64 (= k 73) 512 (= k 74) 56 (= k 75) 88 (= k 76) 80 (= k 77) 8 (= k 78) 24 (= k 79) 24
+    (= k 80) 48 (= k 81) 47 (= k 82) 16 (= k 83) 48 (= k 84) 46 (= k 85) 48 (= k 86) 0 (= k 87) 16
+    (= k 88) 20 (= k 89) 128 (= k 90) 40 (= k 91) 64 (= k 92) 73 (= k 93) 77 (= k 94) 27 (= k 95) 74
+    (= k 96) 76 (= k 97) 75
+    :else (panic "there is no place {} in js_jit_layout" k)))
